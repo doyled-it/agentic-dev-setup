@@ -146,6 +146,9 @@ if [[ ${1-} == plugin && ${2-} == marketplace && ${3-} == list ]]; then
   exit 0
 fi
 if [[ $prog == codex && ${1-} == plugin && ${2-} == add && ${3-} == "${MOCK_FAIL_CODEX_ADD:-none}" ]]; then exit 11; fi
+if [[ $prog == claude && ${1-} == plugin && ${2-} == install && ${3-} == "${MOCK_FAIL_CLAUDE_INSTALL:-none}" ]]; then exit 12; fi
+if [[ ${1-} == plugin && ${2-} == list && ${MOCK_BAD_LIST:-} == fail ]]; then exit 13; fi
+if [[ ${1-} == plugin && ${2-} == list && ${MOCK_BAD_LIST:-} == garbage ]]; then printf 'this is not json\n'; exit 0; fi
 if [[ $prog == claude && ${1-} == plugin && ${2-} == marketplace && ${3-} == update && -f $HOME/.claude/settings.json ]]; then
   "$REAL_NODE" -e "const fs=require('fs');const f=process.argv[1];const s=JSON.parse(fs.readFileSync(f,'utf8'));for(const m of Object.values(s.extraKnownMarketplaces??{}))delete m.autoUpdate;fs.writeFileSync(f,JSON.stringify(s,null,2))" "$HOME/.claude/settings.json"
   exit 0
@@ -643,6 +646,49 @@ scenario_autoupdate_write_is_safe() {
   pass 'autoUpdate is written after add, backed up, idempotent and refuses invalid JSON'
 }
 
+scenario_unreadable_plugin_list_only_warns() {
+  local mode
+  for mode in fail garbage; do
+    new_sandbox
+    write_recording_mock claude
+    write_recording_mock codex
+    if ! MOCK_BAD_LIST=$mode run_install --skip-codegraph --skip-instructions >"$TEST_SANDBOX/list-$mode.out" 2>&1; then
+      cat "$TEST_SANDBOX/list-$mode.out" >&2
+      fail "an unreadable plugin list ($mode) must not fail the install"
+    fi
+    assert_file_contains "$TEST_SANDBOX/list-$mode.out" 'could not read the Claude Code plugin list'
+    assert_file_contains "$TEST_SANDBOX/list-$mode.out" 'could not read the claude plugin list'
+    assert_file_contains "$TEST_SANDBOX/list-$mode.out" 'could not read the codex plugin list'
+    assert_log_contains 'codex plugin add roadmap@doyled-it-skills'
+  done
+  pass 'an unreadable plugin list only warns, for failing and garbage output'
+}
+
+scenario_dangling_settings_symlink_is_refused_and_kept() {
+  new_sandbox
+  write_recording_mock claude
+  mkdir -p "$TEST_HOME/.claude"
+  ln -s "$TEST_SANDBOX/missing-dotfiles/settings.json" "$TEST_HOME/.claude/settings.json"
+  if run_install --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/dangling.out" 2>&1; then fail 'a dangling settings symlink must fail'; fi
+  assert_file_contains "$TEST_SANDBOX/dangling.out" 'dangling symlink'
+  [[ -L $TEST_HOME/.claude/settings.json ]] || fail 'the dangling symlink was replaced'
+  pass 'a dangling settings symlink is refused and left in place'
+}
+
+scenario_claude_install_and_marketplace_failures_name_the_target() {
+  new_sandbox
+  write_recording_mock claude
+  if MOCK_FAIL_CLAUDE_INSTALL=development-loop@doyled-it-skills run_install --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/inst.out" 2>&1; then fail 'a failing Claude plugin install must fail the run'; fi
+  assert_file_contains "$TEST_SANDBOX/inst.out" 'could not install development-loop@doyled-it-skills for Claude Code'
+  assert_file_contains "$TEST_SANDBOX/inst.out" 'plugin installation(s) failed'
+  assert_log_contains 'claude plugin install roadmap@doyled-it-skills -y'
+  new_sandbox
+  write_failing_claude_mock add-fail
+  if run_install --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/add.out" 2>&1; then fail 'a failing marketplace add must stay fatal'; fi
+  assert_file_contains "$TEST_SANDBOX/add.out" 'could not add the doyled-it-skills marketplace to Claude Code'
+  pass 'Claude plugin and marketplace failures name their target'
+}
+
 scenario_missing_claude_plugin_is_reported() {
   new_sandbox
   write_recording_mock claude
@@ -667,8 +713,13 @@ scenario_missing_node_fails_before_changes() {
   new_sandbox
   write_recording_mock claude
   rm "$TEST_BIN/node"
-  if [[ -x /usr/bin/node || -x /bin/node ]]; then pass 'skipped: node lives in a system path here'; return; fi
-  if env HOME="$TEST_HOME" PATH="$TEST_BIN:/usr/bin:/bin" MOCK_LOG="$MOCK_LOG" bash "$ROOT/install.sh" --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/nonode.out" 2>&1; then fail 'missing Node.js must fail'; fi
+  local sysbin="$TEST_SANDBOX/sysbin"
+  local tool
+  mkdir -p "$sysbin"
+  for tool in awk basename cat chmod cmp cp date dirname find grep head ln mkdir mktemp mv rm sed sort tail tr uname wc; do
+    ln -s "$(command -v "$tool")" "$sysbin/$tool"
+  done
+  if env HOME="$TEST_HOME" PATH="$TEST_BIN:$sysbin" MOCK_LOG="$MOCK_LOG" "$BASH" "$ROOT/install.sh" --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/nonode.out" 2>&1; then fail 'missing Node.js must fail'; fi
   assert_file_contains "$TEST_SANDBOX/nonode.out" 'Node.js'
   [[ ! -s $MOCK_LOG ]] || fail 'missing Node.js was detected after agent state changed'
   pass 'missing Node.js is detected before any change'
@@ -950,6 +1001,9 @@ scenario_one_codex_plugin_failure_is_counted_and_others_install
 scenario_missing_plugin_set_script_fails_codex_only
 scenario_autoupdate_write_is_safe
 scenario_old_marketplace_duplicates_warn_and_are_not_removed
+scenario_unreadable_plugin_list_only_warns
+scenario_dangling_settings_symlink_is_refused_and_kept
+scenario_claude_install_and_marketplace_failures_name_the_target
 scenario_missing_claude_plugin_is_reported
 scenario_missing_node_fails_before_changes
 scenario_full_runtime_failures_are_fatal

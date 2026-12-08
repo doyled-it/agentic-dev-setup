@@ -496,10 +496,10 @@ claude_marketplace() {
   status=$(source_status "$list_file" "$name" "$source")
   case "$status" in
     missing)
-      claude plugin marketplace add "$source" >/dev/null
+      claude plugin marketplace add "$source" >/dev/null || die "could not add the $name marketplace to Claude Code"
       ;;
     match)
-      claude plugin marketplace update "$name" >/dev/null
+      claude plugin marketplace update "$name" >/dev/null || die "could not update the $name marketplace in Claude Code"
       ;;
     mismatch)
       warn "Claude marketplace $name does not match expected source $source"
@@ -518,10 +518,10 @@ codex_marketplace() {
   status=$(source_status "$list_file" "$name" "$source")
   case "$status" in
     missing)
-      codex plugin marketplace add "$source" --ref main >/dev/null
+      codex plugin marketplace add "$source" --ref main >/dev/null || die "could not add the $name marketplace to Codex"
       ;;
     match)
-      codex plugin marketplace upgrade "$name" >/dev/null
+      codex plugin marketplace upgrade "$name" >/dev/null || die "could not upgrade the $name marketplace in Codex"
       ;;
     mismatch)
       warn "Codex marketplace $name does not match expected source $source"
@@ -575,7 +575,10 @@ verify_claude_set() {
   local expected=$1
   local inventory="$WORK_DIR/claude-installed.json"
   local missing
-  claude plugin list --json >"$inventory"
+  if ! claude plugin list --json >"$inventory"; then
+    warn 'could not read the Claude Code plugin list to verify the install'
+    return 0
+  fi
   if ! missing=$(node - "$inventory" "$expected" <<'JS'
 const fs = require('node:fs');
 const [file, expected] = process.argv.slice(2);
@@ -610,7 +613,13 @@ const path = require('node:path');
 const [file, name, backupDir, repo] = process.argv.slice(2);
 const fail = (message) => { process.stderr.write(`${message}\n`); process.exit(1); };
 let target = file;
-try { target = fs.realpathSync(file); } catch { /* absent: created below */ }
+try {
+  target = fs.realpathSync(file);
+} catch {
+  let link = null;
+  try { link = fs.lstatSync(file); } catch { /* absent: created below */ }
+  if (link?.isSymbolicLink()) fail(`${file} is a dangling symlink; fix or remove it and rerun`);
+}
 let stat = null;
 try { stat = fs.statSync(target); } catch { /* absent: created below */ }
 if (stat && !stat.isFile()) fail(`${file} must resolve to a regular file`);
@@ -631,8 +640,12 @@ if (stat) {
 }
 entry.autoUpdate = true;
 const temp = `${target}.agentic-dev-setup.${process.pid}.tmp`;
-fs.writeFileSync(temp, `${JSON.stringify(settings, null, 2)}\n`, { mode: stat ? stat.mode & 0o777 : 0o600 });
-fs.renameSync(temp, target);
+try {
+  fs.writeFileSync(temp, `${JSON.stringify(settings, null, 2)}\n`, { mode: stat ? stat.mode & 0o777 : 0o600 });
+  fs.renameSync(temp, target);
+} finally {
+  fs.rmSync(temp, { force: true });
+}
 console.log('changed');
 JS
   ); then
@@ -648,7 +661,10 @@ warn_old_marketplace_duplicates() {
   local set_file=$2
   local inventory="$WORK_DIR/$host-duplicates.json"
   local found
-  "$host" plugin list --json >"$inventory"
+  if ! "$host" plugin list --json >"$inventory"; then
+    warn "could not read the $host plugin list to look for duplicate copies"
+    return 0
+  fi
   if ! found=$(node - "$inventory" "$host" "$set_file" "$LEGACY_MARKETPLACE_NAMES" <<'JS'
 const fs = require('node:fs');
 const [file, host, setFile, legacy] = process.argv.slice(2);
@@ -682,7 +698,10 @@ install_claude_core() {
   claude_marketplace "$WORKFLOW_MARKETPLACE" "$WORKFLOW_MARKETPLACE_NAME"
   resolve_plugin_set claude "$set_file" || resolved=false
   for plugin in "${PLUGIN_ROOTS[@]}"; do
-    claude plugin install "$plugin@$WORKFLOW_MARKETPLACE_NAME" -y >/dev/null
+    if ! claude plugin install "$plugin@$WORKFLOW_MARKETPLACE_NAME" -y >/dev/null; then
+      warn "could not install $plugin@$WORKFLOW_MARKETPLACE_NAME for Claude Code"
+      record_set_failure "$plugin@$WORKFLOW_MARKETPLACE_NAME"
+    fi
   done
   if [[ $resolved == true ]]; then
     verify_claude_set "$set_file"
