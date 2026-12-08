@@ -203,22 +203,30 @@ verify_native_state() {
   local plugin
   capture_json claude-plugins "$CLAUDE_BIN" plugin list --json
   capture_json codex-plugins "$CODEX_BIN" plugin list --json
-  for plugin in $CORE_UPSTREAM_PLUGINS; do
-    assert_plugin "$plugin@$SUPERPOWERS_MARKETPLACE_NAME"
-  done
-  for plugin in $CORE_WORKFLOW_PLUGINS; do
-    assert_plugin "$plugin@$WORKFLOW_MARKETPLACE_NAME"
-  done
+  local roots="$CORE_PLUGINS"
+  local marketplace_root
+  local set_ids
+  [[ $FULL != true ]] || roots="$roots $FULL_PLUGINS"
+  capture_json claude-marketplaces "$CLAUDE_BIN" plugin marketplace list --json
+  # jq expands its own $name variable.
+  # shellcheck disable=SC2016
+  marketplace_root=$("$JQ_BIN" -r --arg name "$WORKFLOW_MARKETPLACE_NAME" '.[] | select(.name == $name) | .installLocation' "$LOG_DIR/claude-marketplaces.json")
+  [[ -n $marketplace_root ]] || die "Claude does not list the $WORKFLOW_MARKETPLACE_NAME marketplace"
+  # shellcheck disable=SC2086
+  set_ids=$(node "$marketplace_root/scripts/plugin-set.cjs" $roots) || die 'plugin-set.cjs could not expand the doyled-it plugin set'
+  while IFS= read -r plugin; do
+    if [[ $plugin == claude-security@* ]]; then
+      # jq expands its own $id variable.
+      # shellcheck disable=SC2016
+      "$JQ_BIN" -e --arg id "$plugin" 'any(.[]; .id == $id and .enabled == true)' "$LOG_DIR/claude-plugins.json" >/dev/null || die 'Claude Security is missing from Claude'
+    else
+      assert_plugin "$plugin"
+    fi
+  done <<<"$set_ids"
+  if [[ -n $(printf '%s\n' "$set_ids" | sed 's/@.*//' | sort | uniq -d) ]]; then die 'a plugin name appears twice in the expected set'; fi
+  # shellcheck disable=SC2016
+  "$JQ_BIN" -e --arg market "$WORKFLOW_MARKETPLACE_NAME" 'all(.[]; (.id | endswith("@builtin")) or (.id | endswith("@" + $market)))' "$LOG_DIR/claude-plugins.json" >/dev/null || die 'Claude has plugins from another marketplace'
   if [[ $FULL == true ]]; then
-    for plugin in $EXTENDED_MARKETPLACE_PLUGINS; do
-      if [[ $plugin == claude-security ]]; then
-        # jq expands its own $id variable.
-        # shellcheck disable=SC2016
-        "$JQ_BIN" -e --arg id "$plugin@$OFFICIAL_MARKETPLACE_NAME" 'any(.[]; .id == $id and .enabled == true)' "$LOG_DIR/claude-plugins.json" >/dev/null || die 'Claude Security is missing from Claude'
-      else
-        assert_plugin "$plugin@$OFFICIAL_MARKETPLACE_NAME"
-      fi
-    done
     "$JQ_BIN" -e 'all(.[]; (.id | startswith("context7@")) == false and (.id | startswith("playwright@")) == false)' "$LOG_DIR/claude-plugins.json" >/dev/null || die 'Retired Claude plugins were installed'
     "$JQ_BIN" -e 'all(.installed[]; (.pluginId | test("^(context7|playwright|claude-security)@")) == false)' "$LOG_DIR/codex-plugins.json" >/dev/null || die 'Retired or unsupported Codex plugins were installed'
     capture runtime-protocols "${TOOL_PATHS[5]}" "$ROOT/scripts/verify-runtimes.cjs" "$LIVE_HOME/.config/agentic-dev-setup/runtimes.json"

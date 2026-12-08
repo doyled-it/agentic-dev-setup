@@ -1,0 +1,226 @@
+{
+  "name": "doyled-it-skills",
+  "description": "Michael Doyle's personal Claude Code skills.",
+  "owner": {
+    "name": "doyled-it"
+  },
+  "plugins": [
+    {
+      "name": "nonfiction-superpowers",
+      "description": "A composable workflow for nonfiction prose, plus Diataxis-based software documentation. Start prose with writing-nonfiction and software docs with writing-software-docs.",
+      "author": {
+        "name": "doyled-it"
+      },
+      "category": "writing",
+      "source": "./plugins/nonfiction-superpowers",
+      "dependencies": [
+        "superpowers"
+      ]
+    },
+    {
+      "name": "codegraph",
+      "description": "Understand code through CodeGraph: initialize missing indexes, sync before querying, respect explicit indexing restrictions, and inspect unsupported files directly. Start with using-codegraph.",
+      "author": {
+        "name": "doyled-it"
+      },
+      "category": "development",
+      "source": "./plugins/codegraph"
+    },
+    {
+      "name": "cross-repo-completeness",
+      "description": "Map and verify a change's full surface across a multi-repo system so a change does not ship wired in one repo and missing in the others. Start with the cross-repo-completeness skill. Pairs with codegraph (its per-repo engine).",
+      "author": {
+        "name": "doyled-it"
+      },
+      "category": "development",
+      "source": "./plugins/cross-repo-completeness",
+      "dependencies": [
+        "superpowers",
+        "codegraph"
+      ]
+    },
+    {
+      "name": "development-loop",
+      "description": "A disciplined development loop for any feature or bugfix, single-repo or multi-repo: ground understanding in codegraph, compose the superpowers phases (brainstorm, plan, TDD, finish), and verify the full cross-repo surface. Start with the development-loop skill. It also carries llm-feature-loop, for features where a language model does part of the work.",
+      "author": {
+        "name": "doyled-it"
+      },
+      "category": "development",
+      "source": "./plugins/development-loop",
+      "dependencies": [
+        "superpowers",
+        "codegraph",
+        "cross-repo-completeness",
+        "stress-test"
+      ]
+    },
+    {
+      "name": "stress-test",
+      "description": "An independent challenge for proposed designs and repeat fixes before acting. Start with the stress-test skill.",
+      "author": {
+        "name": "doyled-it"
+      },
+      "category": "development",
+      "source": "./plugins/stress-test"
+    },
+    {
+      "name": "roadmap",
+      "description": "Coordinate from one agreed roadmap.json across three orchestration levels (program, epic lead, worker), with a kickoff question for model, effort and parallel epics, a standalone HTML timeline, epic ownership and handoffs, conditional Orca operating guidance, read-only drift reporting, and dry-run-first publishing to GitLab, GitHub or Forgejo. The tool never deletes and closes only its own drift issue. Includes a merge request check, scheduled drift reporting and Claude Code hooks, run through uv when it is installed. Start with the roadmap skill.",
+      "author": {
+        "name": "doyled-it"
+      },
+      "category": "development",
+      "source": "./plugins/roadmap",
+      "dependencies": [
+        "development-loop",
+        "superpowers",
+        "interface-craft"
+      ]
+    },
+    {
+      "name": "printable-parts",
+      "description": "Functional checks for 3D-printed parts, layered on text-to-cad (composed by name, never vendored): a prior-art search and a reference-model tier per device recorded before modeling, a measurable intent list per part checked on the exported mesh, a stale-file guard, cross-sections, a test-fit coupon, a print sheet, and a PreToolUse hook that gates mesh export and slicing. Start with the printable-parts skill.",
+      "author": {
+        "name": "doyled-it"
+      },
+      "category": "fabrication",
+      "source": "./plugins/printable-parts",
+      "dependencies": [
+        "text-to-cad"
+      ]
+    },
+    {
+      "name": "dungeon-master-loop",
+      "description": "A superpowers-style loop for running D&D 5e (2024) as a Dungeon Master: world-building and session prep as composable skills that hand named artifacts back and forth, so the world feeds prep and play feeds back into the world. Start with the dungeon-master-loop skill.",
+      "author": {
+        "name": "doyled-it"
+      },
+      "category": "tabletop",
+      "source": "./plugins/dungeon-master-loop"
+    },
+    {
+      "name": "interface-craft",
+      "description": "Researched UX and UI design guidance split by surface: a shared process and quality floor, plus web apps and dashboards, landing pages, Streamlit and other Python UIs, and command-line tools. Start with the interface-craft skill.",
+      "author": {
+        "name": "doyled-it"
+      },
+      "category": "design",
+      "source": "./plugins/interface-craft"
+    },
+    {
+      "name": "skill-craft",
+      "description": "Create, test, review and package agent skills and plugins: decide whether a skill is the right tool, shape it to the failure it prevents, build in tests and a fresh-agent review, and package it with hooks, scripts or MCP servers when needed. Start with the skill-craft skill.",
+      "author": {
+        "name": "doyled-it"
+      },
+      "category": "development",
+      "source": "./plugins/skill-craft"
+    },
+    {
+      "name": "workspace-skills",
+      "description": "Development tools that no other doyled-it plugin needs, pulled in as live dependencies: CLAUDE.md management, Claude Security, code review, code simplifier, MCP server development, and Pyright and TypeScript language servers. Holds no skills of its own.",
+      "author": {
+        "name": "doyled-it"
+      },
+      "category": "development",
+      "source": "./plugins/workspace-skills",
+      "dependencies": [
+        "claude-md-management",
+        "claude-security",
+        "code-review",
+        "code-simplifier",
+        "mcp-server-dev",
+        "pyright-lsp",
+        "typescript-lsp"
+      ]
+    },
+    {
+      "name": "superpowers",
+      "description": "An agentic skills framework and software development methodology: planning, TDD, debugging and collaboration workflows. Re-exported live from upstream (obra/superpowers) so doyled-it plugins can depend on it.",
+      "category": "development",
+      "source": {
+        "source": "url",
+        "url": "https://github.com/obra/superpowers.git"
+      }
+    },
+    {
+      "name": "text-to-cad",
+      "description": "Local workflows for generating 3D models as STEP, GLB, STL or 3MF, drawings and fabrication checks. Re-exported live from upstream (earthtojake/text-to-cad) for printable-parts.",
+      "category": "fabrication",
+      "source": {
+        "source": "url",
+        "url": "https://github.com/earthtojake/text-to-cad.git"
+      }
+    },
+    {
+      "name": "claude-md-management",
+      "description": "Audit and improve CLAUDE.md files and capture session learnings. Re-exported live from anthropics/claude-plugins-official for workspace-skills.",
+      "category": "productivity",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/anthropics/claude-plugins-official.git",
+        "path": "plugins/claude-md-management"
+      }
+    },
+    {
+      "name": "claude-security",
+      "description": "Scan code for vulnerabilities, triage findings and suggest patches. Re-exported live from anthropics/claude-plugins-official for workspace-skills.",
+      "category": "security",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/anthropics/claude-plugins-official.git",
+        "path": "plugins/claude-security"
+      }
+    },
+    {
+      "name": "code-review",
+      "description": "Automated pull request review with multiple agents. Re-exported live from anthropics/claude-plugins-official for workspace-skills.",
+      "category": "productivity",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/anthropics/claude-plugins-official.git",
+        "path": "plugins/code-review"
+      }
+    },
+    {
+      "name": "code-simplifier",
+      "description": "An agent that simplifies and refines code while preserving behavior. Re-exported live from anthropics/claude-plugins-official for workspace-skills.",
+      "category": "productivity",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/anthropics/claude-plugins-official.git",
+        "path": "plugins/code-simplifier"
+      }
+    },
+    {
+      "name": "mcp-server-dev",
+      "description": "Skills for designing and building MCP servers and MCP apps. Re-exported live from anthropics/claude-plugins-official for workspace-skills.",
+      "category": "development",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/anthropics/claude-plugins-official.git",
+        "path": "plugins/mcp-server-dev"
+      }
+    },
+    {
+      "name": "pyright-lsp",
+      "description": "Python language server (Pyright) for type checking and code intelligence. Needs pyright-langserver on PATH. Re-exported live from anthropics/claude-plugins-official for workspace-skills.",
+      "category": "development",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/anthropics/claude-plugins-official.git",
+        "path": "plugins/pyright-lsp"
+      }
+    },
+    {
+      "name": "typescript-lsp",
+      "description": "TypeScript and JavaScript language server. Needs typescript-language-server on PATH. Re-exported live from anthropics/claude-plugins-official for workspace-skills.",
+      "category": "development",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/anthropics/claude-plugins-official.git",
+        "path": "plugins/typescript-lsp"
+      }
+    }
+  ]
+}

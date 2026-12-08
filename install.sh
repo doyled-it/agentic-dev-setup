@@ -25,7 +25,10 @@ SKIP_CODEGRAPH=false
 SKIP_INSTRUCTIONS=false
 ENABLE_MULTI_AGENT=true
 DRY_RUN=false
-FULL_FAILURES=0
+SET_FAILURES=0
+SET_FAILED_IDS=''
+PLUGINS_OPTION=''
+PLUGIN_ROOTS=()
 INDEX_PATHS=('')
 INDEX_COUNT=0
 PENDING_TRANSACTION=''
@@ -79,7 +82,8 @@ Usage: ./install.sh [OPTIONS]
 Install the shared agent instructions, core workflow plugins, and CodeGraph.
 
 Options:
-  --full               Also install the selected official-marketplace plugins
+  --full               Also install the full doyled-it plugin set and the runtimes
+  --plugins LIST       Comma-separated doyled-it plugins to install instead of the default roots
   --claude-only        Configure Claude Code only
   --codex-only         Configure Codex only
   --skip-codegraph     Do not install or configure CodeGraph
@@ -113,6 +117,11 @@ parse_args() {
         INSTALL_CODEX=true
         CODEX_EXPLICIT=true
         ;;
+      --plugins)
+        shift
+        (($# > 0)) || die '--plugins requires a comma-separated list'
+        PLUGINS_OPTION=$1
+        ;;
       --skip-codegraph)
         SKIP_CODEGRAPH=true
         ;;
@@ -145,6 +154,15 @@ parse_args() {
   if [[ $SKIP_CODEGRAPH == true && $INDEX_COUNT -gt 0 ]]; then
     die '--skip-codegraph cannot be combined with --index'
   fi
+  if [[ -n $PLUGINS_OPTION ]]; then
+    IFS=',' read -r -a PLUGIN_ROOTS <<<"$PLUGINS_OPTION"
+  elif [[ $FULL_INSTALL == true ]]; then
+    # shellcheck disable=SC2206
+    PLUGIN_ROOTS=($CORE_PLUGINS $FULL_PLUGINS)
+  else
+    # shellcheck disable=SC2206
+    PLUGIN_ROOTS=($CORE_PLUGINS)
+  fi
 }
 
 validate_explicit_targets() {
@@ -166,9 +184,19 @@ describe_dry_run() {
     targets='Codex'
   fi
 
-  say "Would install core plugins for $targets"
+  say "Would add only the $WORKFLOW_MARKETPLACE_NAME marketplace for $targets"
+  if [[ -n $PLUGINS_OPTION ]]; then
+    say "Would install the selected plugins (${PLUGIN_ROOTS[*]}) and their dependencies for $targets"
+  else
+    say "Would install core plugins ($CORE_PLUGINS) for $targets"
+    if [[ $FULL_INSTALL == true ]]; then
+      say "Would install the full doyled-it plugin set (also $FULL_PLUGINS) and their dependencies for $targets"
+    fi
+  fi
+  if [[ $INSTALL_CLAUDE == true ]]; then
+    say 'Would turn on automatic marketplace updates for Claude Code'
+  fi
   if [[ $FULL_INSTALL == true ]]; then
-    say "Would install the extended official-marketplace plugin set for $targets"
     say 'Would remove retired Context7 and thin Playwright plugins for selected agents'
     say 'Would download language servers, Playwright MCP, Chromium, and missing Python/GitHub CLI helpers'
     say 'Would verify LSP handshakes and browser navigation; Claude Security is Claude-only'
@@ -441,6 +469,23 @@ marketplace_status() {
   '
 }
 
+source_status() {
+  local file=$1
+  local name=$2
+  local source=$3
+  local status
+  local alias
+  status=$(marketplace_status "$file" "$name" "$source")
+  if [[ $status == mismatch ]]; then
+    for alias in $WORKFLOW_MARKETPLACE_ALIASES; do
+      if [[ $(marketplace_status "$file" "$name" "$alias") == match ]]; then
+        status=match
+      fi
+    done
+  fi
+  printf '%s\n' "$status"
+}
+
 claude_marketplace() {
   local source=$1
   local name=$2
@@ -448,7 +493,7 @@ claude_marketplace() {
   local status
 
   claude plugin marketplace list --json >"$list_file"
-  status=$(marketplace_status "$list_file" "$name" "$source")
+  status=$(source_status "$list_file" "$name" "$source")
   case "$status" in
     missing)
       claude plugin marketplace add "$source" >/dev/null
@@ -470,7 +515,7 @@ codex_marketplace() {
   local status
 
   codex plugin marketplace list --json >"$list_file"
-  status=$(marketplace_status "$list_file" "$name" "$source")
+  status=$(source_status "$list_file" "$name" "$source")
   case "$status" in
     missing)
       codex plugin marketplace add "$source" --ref main >/dev/null
@@ -485,81 +530,185 @@ codex_marketplace() {
   esac
 }
 
+# Print the marketplace's checkout directory as the runtime reports it.
+marketplace_root() {
+  local host=$1
+  local list_file="$WORK_DIR/$host-marketplace-root.json"
+  "$host" plugin marketplace list --json >"$list_file"
+  node - "$list_file" "$host" "$WORKFLOW_MARKETPLACE_NAME" <<'JS'
+const fs = require('node:fs');
+const [file, host, name] = process.argv.slice(2);
+const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+const items = host === 'claude' ? data : data.marketplaces;
+const entry = (items ?? []).find((item) => item.name === name);
+const root = entry && (host === 'claude' ? entry.installLocation : entry.root);
+if (root) console.log(root);
+JS
+}
+
+# Write the plugin ids to install for the chosen roots (dependencies first) to a file.
+# Returns 2 when the marketplace has no plugin-set.cjs.
+resolve_plugin_set() {
+  local host=$1
+  local output=$2
+  local root
+  local script
+  local errors="$WORK_DIR/$host-plugin-set.err"
+  root=$(marketplace_root "$host")
+  [[ -n $root ]] || die "could not find the $WORKFLOW_MARKETPLACE_NAME marketplace root reported by $host"
+  script="$root/scripts/plugin-set.cjs"
+  if [[ ! -f $script ]]; then
+    warn "plugin-set.cjs is missing from the $host marketplace at $root"
+    return 2
+  fi
+  if ! node "$script" "${PLUGIN_ROOTS[@]}" >"$output" 2>"$errors"; then
+    die "$(cat "$errors")"
+  fi
+}
+
+record_set_failure() {
+  SET_FAILURES=$((SET_FAILURES + 1))
+  SET_FAILED_IDS="$SET_FAILED_IDS $1"
+}
+
+verify_claude_set() {
+  local expected=$1
+  local inventory="$WORK_DIR/claude-installed.json"
+  local missing
+  claude plugin list --json >"$inventory"
+  missing=$(node - "$inventory" "$expected" <<'JS'
+const fs = require('node:fs');
+const [file, expected] = process.argv.slice(2);
+const installed = JSON.parse(fs.readFileSync(file, 'utf8'));
+const have = new Set(installed.filter((item) => item.enabled !== false).map((item) => item.id));
+const want = fs.readFileSync(expected, 'utf8').split('\n').filter(Boolean);
+console.log(want.filter((id) => !have.has(id)).join(' '));
+JS
+  )
+  if [[ -n $missing ]]; then
+    warn "Claude Code is missing or has disabled: $missing"
+    SET_FAILURES=$((SET_FAILURES + 1))
+    SET_FAILED_IDS="$SET_FAILED_IDS $missing"
+  fi
+}
+
+# Claude Code drops autoUpdate whenever it re-adds a marketplace, so this runs after every add or update.
+enable_claude_autoupdate() {
+  local file="$HOME/.claude/settings.json"
+  local stamp
+  local backup_dir
+  local outcome
+  stamp=$(date -u '+%Y%m%dT%H%M%SZ')
+  backup_dir="$CONFIG_ROOT/settings-backups/$stamp-$$"
+  if ! outcome=$(node - "$file" "$WORKFLOW_MARKETPLACE_NAME" "$backup_dir" "$WORKFLOW_MARKETPLACE" <<'JS'
+const fs = require('node:fs');
+const path = require('node:path');
+const [file, name, backupDir, repo] = process.argv.slice(2);
+const fail = (message) => { process.stderr.write(`${message}\n`); process.exit(1); };
+let stat = null;
+try { stat = fs.lstatSync(file); } catch { /* absent: created below */ }
+if (stat && (stat.isSymbolicLink() || !stat.isFile())) fail(`${file} must be a regular file`);
+let settings = {};
+if (stat) {
+  try { settings = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { fail(`${file} is not valid JSON; fix it and rerun`); }
+}
+settings.extraKnownMarketplaces ??= {};
+// Declared by "marketplace add"; recreated here when the marketplace came from another scope.
+const entry = (settings.extraKnownMarketplaces[name] ??= { source: { source: 'github', repo } });
+if (entry.autoUpdate === true) { console.log('current'); process.exit(0); }
+if (stat) {
+  fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+  fs.copyFileSync(file, path.join(backupDir, 'settings.json'));
+  fs.chmodSync(path.join(backupDir, 'settings.json'), 0o600);
+} else {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+}
+entry.autoUpdate = true;
+const temp = `${file}.agentic-dev-setup.tmp`;
+fs.writeFileSync(temp, `${JSON.stringify(settings, null, 2)}\n`, { mode: stat ? stat.mode & 0o777 : 0o600 });
+fs.renameSync(temp, file);
+console.log('changed');
+JS
+  ); then
+    die 'could not turn on automatic updates for the doyled-it marketplace'
+  fi
+  if [[ $outcome == changed ]]; then
+    say "Turned on automatic marketplace updates (settings backup: $backup_dir)"
+  fi
+}
+
+warn_old_marketplace_duplicates() {
+  local host=$1
+  local set_file=$2
+  local inventory="$WORK_DIR/$host-duplicates.json"
+  local found
+  "$host" plugin list --json >"$inventory"
+  found=$(node - "$inventory" "$host" "$set_file" "$LEGACY_MARKETPLACE_NAMES" <<'JS'
+const fs = require('node:fs');
+const [file, host, setFile, legacy] = process.argv.slice(2);
+const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+const ids = host === 'claude' ? data.map((i) => i.id) :
+  data.installed.filter((i) => i.installed).map((i) => i.pluginId);
+const names = new Set(fs.readFileSync(setFile, 'utf8').split('\n').filter(Boolean).map((id) => id.split('@')[0]));
+const old = new Set(legacy.split(' '));
+console.log(ids.filter((id) => { const [n, m] = id.split('@'); return names.has(n) && old.has(m); }).join(' '));
+JS
+  )
+  if [[ -n $found ]]; then
+    warn "$host also has copies of doyled-it plugins from other marketplaces, so they load twice: $found"
+    warn 'Remove them as described in docs/removal.md; this installer never deletes them.'
+  fi
+}
+
 install_claude_core() {
+  local set_file="$WORK_DIR/claude-set.txt"
   local plugin
+  local resolved=true
   if ! command -v claude >/dev/null 2>&1; then
     warn 'Claude Code CLI not found; skipped Claude plugin installation'
     return
   fi
 
-  say 'Installing core Claude Code plugins'
-  claude_marketplace "$SUPERPOWERS_MARKETPLACE" "$SUPERPOWERS_MARKETPLACE_NAME"
+  say "Installing doyled-it plugins in Claude Code: ${PLUGIN_ROOTS[*]}"
   claude_marketplace "$WORKFLOW_MARKETPLACE" "$WORKFLOW_MARKETPLACE_NAME"
-  for plugin in $CORE_UPSTREAM_PLUGINS; do
-    claude plugin install "$plugin@$SUPERPOWERS_MARKETPLACE_NAME" -y >/dev/null
-  done
-  for plugin in $CORE_WORKFLOW_PLUGINS; do
+  resolve_plugin_set claude "$set_file" || resolved=false
+  for plugin in "${PLUGIN_ROOTS[@]}"; do
     claude plugin install "$plugin@$WORKFLOW_MARKETPLACE_NAME" -y >/dev/null
   done
-}
-
-install_claude_full() {
-  local plugin
-  say 'Installing full Claude Code plugin set'
-  retire_full_plugins claude
-  if ! claude_marketplace "$OFFICIAL_MARKETPLACE" "$OFFICIAL_MARKETPLACE_NAME"; then
-    warn "could not configure $OFFICIAL_MARKETPLACE_NAME for Claude Code"
-    FULL_FAILURES=$((FULL_FAILURES + 1))
-    return
+  if [[ $resolved == true ]]; then
+    verify_claude_set "$set_file"
+    warn_old_marketplace_duplicates claude "$set_file"
   fi
-  for plugin in $EXTENDED_MARKETPLACE_PLUGINS; do
-    if ! claude plugin install "$plugin@$OFFICIAL_MARKETPLACE_NAME" -y >/dev/null; then
-      warn "could not install $plugin for Claude Code"
-      FULL_FAILURES=$((FULL_FAILURES + 1))
-    fi
-  done
+  enable_claude_autoupdate
 }
 
 install_codex_core() {
-  local plugin
+  local set_file="$WORK_DIR/codex-set.txt"
+  local id
   if ! command -v codex >/dev/null 2>&1; then
     warn 'Codex CLI not found; skipped Codex plugin installation'
     return
   fi
 
-  say 'Installing core Codex plugins'
-  codex_marketplace "$SUPERPOWERS_MARKETPLACE" "$SUPERPOWERS_MARKETPLACE_NAME"
+  say "Installing doyled-it plugins in Codex: ${PLUGIN_ROOTS[*]}"
   codex_marketplace "$WORKFLOW_MARKETPLACE" "$WORKFLOW_MARKETPLACE_NAME"
-  for plugin in $CORE_UPSTREAM_PLUGINS; do
-    codex plugin add "$plugin@$SUPERPOWERS_MARKETPLACE_NAME" >/dev/null
-  done
-  for plugin in $CORE_WORKFLOW_PLUGINS; do
-    codex plugin add "$plugin@$WORKFLOW_MARKETPLACE_NAME" >/dev/null
-  done
-  if [[ $ENABLE_MULTI_AGENT == true ]]; then
-    codex features enable multi_agent >/dev/null
-  fi
-}
-
-install_codex_full() {
-  local plugin
-  say 'Installing full Codex plugin set'
-  retire_full_plugins codex
-  if ! codex_marketplace "$OFFICIAL_MARKETPLACE" "$OFFICIAL_MARKETPLACE_NAME"; then
-    warn "could not configure $OFFICIAL_MARKETPLACE_NAME for Codex"
-    FULL_FAILURES=$((FULL_FAILURES + 1))
-    return
-  fi
-  for plugin in $EXTENDED_MARKETPLACE_PLUGINS; do
-    if [[ $plugin == claude-security ]]; then
+  resolve_plugin_set codex "$set_file" || die 'cannot expand the plugin set for Codex without plugin-set.cjs'
+  # Codex ignores plugin dependencies, so every id of the expanded set is added here.
+  while IFS= read -r id; do
+    [[ -n $id ]] || continue
+    if [[ $id == claude-security@* ]]; then
       say 'Skipping Claude Security in Codex: it requires Claude Code Workflow support'
       continue
     fi
-    if ! codex plugin add "$plugin@$OFFICIAL_MARKETPLACE_NAME" >/dev/null; then
-      warn "could not install $plugin for Codex"
-      FULL_FAILURES=$((FULL_FAILURES + 1))
+    if ! codex plugin add "$id" >/dev/null; then
+      warn "could not install $id for Codex"
+      record_set_failure "$id"
     fi
-  done
+  done <"$set_file"
+  warn_old_marketplace_duplicates codex "$set_file"
+  if [[ $ENABLE_MULTI_AGENT == true ]]; then
+    codex features enable multi_agent >/dev/null
+  fi
 }
 
 retire_full_plugins() {
@@ -571,7 +720,7 @@ retire_full_plugins() {
   [[ $host != codex ]] || retired="$retired claude-security"
   "$host" plugin list --json >"$inventory"
   for plugin in $retired; do
-    present=$(node - "$inventory" "$host" "$plugin@$OFFICIAL_MARKETPLACE_NAME" <<'JS'
+    present=$(node - "$inventory" "$host" "$plugin@$RETIRED_MARKETPLACE_NAME" <<'JS'
 const fs = require('node:fs');
 const [file, host, id] = process.argv.slice(2);
 const inventory = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -582,8 +731,8 @@ JS
     )
     if [[ $present == yes ]]; then
       say "Removing retired $plugin plugin from $host"
-      if [[ $host == claude ]]; then claude plugin uninstall "$plugin@$OFFICIAL_MARKETPLACE_NAME" >/dev/null
-      else codex plugin remove "$plugin@$OFFICIAL_MARKETPLACE_NAME" >/dev/null; fi
+      if [[ $host == claude ]]; then claude plugin uninstall "$plugin@$RETIRED_MARKETPLACE_NAME" >/dev/null
+      else codex plugin remove "$plugin@$RETIRED_MARKETPLACE_NAME" >/dev/null; fi
     fi
   done
 }
@@ -649,6 +798,7 @@ if [[ $DRY_RUN == true ]]; then
   exit 0
 fi
 validate_explicit_targets
+command -v node >/dev/null 2>&1 || die 'Node.js is required to resolve the doyled-it plugin set'
 if [[ $FULL_INSTALL == true ]]; then
   bash "$ROOT/scripts/install-full-runtime.sh" --preflight
 fi
@@ -659,16 +809,16 @@ if [[ $SKIP_INSTRUCTIONS == false ]]; then
   prepare_instructions
 fi
 if [[ $INSTALL_CLAUDE == true ]]; then
-  install_claude_core
   if [[ $FULL_INSTALL == true ]] && command -v claude >/dev/null 2>&1; then
-    install_claude_full
+    retire_full_plugins claude
   fi
+  install_claude_core
 fi
 if [[ $INSTALL_CODEX == true ]]; then
-  install_codex_core
   if [[ $FULL_INSTALL == true ]] && command -v codex >/dev/null 2>&1; then
-    install_codex_full
+    retire_full_plugins codex
   fi
+  install_codex_core
 fi
 if [[ $FULL_INSTALL == true ]]; then
   runtime_targets=()
@@ -686,7 +836,7 @@ restore_instruction_snapshot
 if [[ $SKIP_INSTRUCTIONS == false ]]; then
   apply_instructions
 fi
-if ((FULL_FAILURES > 0)); then
-  die "$FULL_FAILURES optional full-plugin installation(s) failed"
+if ((SET_FAILURES > 0)); then
+  die "$SET_FAILURES plugin installation(s) failed:$SET_FAILED_IDS"
 fi
 say 'Setup complete. Restart active agent sessions to load new plugins and instructions.'

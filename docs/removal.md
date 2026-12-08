@@ -44,17 +44,9 @@ Remove a Codex plugin with:
 codex plugin remove PLUGIN@MARKETPLACE
 ```
 
-The core selectors are:
+Every selector ends in `@doyled-it-skills`. Print the exact set with `node scripts/plugin-set.cjs` from the marketplace checkout, or list what is installed with `claude plugin list` and `codex plugin list`. On Claude Code, `claude plugin uninstall` of a root leaves its dependencies in place until `claude plugin prune`.
 
-```text
-superpowers@superpowers-marketplace
-development-loop@doyled-it-skills
-codegraph@doyled-it-skills
-cross-repo-completeness@doyled-it-skills
-roadmap@doyled-it-skills
-```
-
-The extended selectors use each plugin name from `EXTENDED_MARKETPLACE_PLUGINS` in `dependencies.env` with `@claude-plugins-official`. Claude Security is installed only in Claude Code. Playwright uses the direct MCP registration described below.
+Copies from earlier setups use other marketplace names, for example `superpowers@superpowers-marketplace` and `PLUGIN@claude-plugins-official`. They install separately from the doyled-it copies, so the installer warns about them and you remove them with the commands above.
 
 Full setup already retires the old `context7` and `playwright` official plugins from selected agents, plus `claude-security` from Codex. Removing the current setup does not reinstall those retired plugins.
 
@@ -65,7 +57,7 @@ claude plugin marketplace remove MARKETPLACE
 codex plugin marketplace remove MARKETPLACE
 ```
 
-The marketplace names are `superpowers-marketplace`, `doyled-it-skills`, and `claude-plugins-official`.
+The marketplace this installer adds is `doyled-it-skills`. Older setups also added `superpowers-marketplace` and `claude-plugins-official`. Remove a plugin before its marketplace: Codex keeps a removed marketplace's plugin configuration and cache.
 
 ## Remove full runtimes
 

@@ -22,11 +22,11 @@ The default install is the part of the setup that directly controls development 
 
 | Plugin | Source | Job |
 | --- | --- | --- |
-| `superpowers` | [obra/superpowers-marketplace](https://github.com/obra/superpowers-marketplace) | Brainstorming, planning, TDD, debugging, review, worktrees, and finishing. |
-| `development-loop` | [doyled-it/claude-skills](https://github.com/doyled-it/claude-skills) | Connects discovery, design, planning, implementation, and finishing. |
-| `codegraph` | [doyled-it/claude-skills](https://github.com/doyled-it/claude-skills) | Makes creating and syncing indexes mandatory, and guides symbol and impact queries. |
-| `cross-repo-completeness` | [doyled-it/claude-skills](https://github.com/doyled-it/claude-skills) | Checks contracts, consumers, UI, configuration, deployment, tests, and docs across repositories. |
-| `roadmap` | [doyled-it/claude-skills](https://github.com/doyled-it/claude-skills) | Coordinates programs across issues, workers, and sessions using one agreed roadmap. |
+| `superpowers` | [obra/superpowers](https://github.com/obra/superpowers), re-exported by the doyled-it marketplace as a dependency | Brainstorming, planning, TDD, debugging, review, worktrees, and finishing. |
+| `development-loop` | [doyled-it/doyled-it-skills](https://github.com/doyled-it/doyled-it-skills) | Connects discovery, design, planning, implementation, and finishing. |
+| `codegraph` | [doyled-it/doyled-it-skills](https://github.com/doyled-it/doyled-it-skills) | Makes creating and syncing indexes mandatory, and guides symbol and impact queries. |
+| `cross-repo-completeness` | [doyled-it/doyled-it-skills](https://github.com/doyled-it/doyled-it-skills) | Checks contracts, consumers, UI, configuration, deployment, tests, and docs across repositories. |
+| `roadmap` | [doyled-it/doyled-it-skills](https://github.com/doyled-it/doyled-it-skills) | Coordinates programs across issues, workers, and sessions using one agreed roadmap. |
 
 Each plugin is installed through the native Claude Code or Codex plugin manager. Native installation provides one update path and avoids duplicate skill names from copied directories.
 
@@ -34,26 +34,21 @@ The roadmap selector is `roadmap@doyled-it-skills` for both runtimes. The defaul
 
 ## Extended plugin tier
 
-`./install.sh --full` adds these 10 plugins from Anthropic's official marketplace to Claude Code:
+`./install.sh --full` adds four more plugins from the same doyled-it marketplace: `nonfiction-superpowers`, `skill-craft`, `interface-craft` and `workspace-skills`. `workspace-skills` has no skills of its own and depends on seven upstream plugins that the marketplace re-exports from their upstream repositories:
 
 ```text
-code-review
-code-simplifier
 claude-md-management
 claude-security
-frontend-design
-plugin-dev
-skill-creator
+code-review
+code-simplifier
 mcp-server-dev
 pyright-lsp
 typescript-lsp
 ```
 
-Codex receives the same set except `claude-security`, which requires Claude Code's Workflow tool. Including the five core plugins, full setup installs 15 native plugins in Claude Code and 14 in Codex.
+Counting the dependencies of the default roots, full setup installs 17 native plugins in Claude Code and 16 in Codex. Codex skips `claude-security`, which requires Claude Code's Workflow tool. `plugin-set.cjs --json` in the marketplace prints the exact set. Upstream changes reach you through marketplace updates, so a broken upstream commit can reach you too. The catalog is [dependencies.env](../dependencies.env).
 
-The official marketplace includes both Anthropic and third-party packages. The selected plugins cover review, documentation, security, frontend work, plugin authoring, MCP development, and language intelligence. Their availability can change independently of this repository. The catalog is [dependencies.env](../dependencies.env).
-
-Full setup removes old `context7` and thin `playwright` plugins from the selected agents. It also removes an old `claude-security` installation from Codex. Claude Security remains installed in Claude Code. Core installation does not perform this migration.
+Full setup removes old `context7` and thin `playwright` plugins from the selected agents, because Context7 needs OAuth sign-in at every startup and the pinned Playwright MCP server below replaces the thin plugin. It also removes an old `claude-security` installation from Codex. Core installation does not perform this migration.
 
 ## Full runtime setup
 
