@@ -208,7 +208,7 @@ required_readme_text=(
   './install.sh --full'
   './install.sh --dry-run'
   './scripts/restore.sh latest'
-  'https://github.com/doyled-it/claude-skills'
+  'https://github.com/doyled-it/doyled-it-skills'
   'https://github.com/obra/superpowers'
   'https://github.com/colbymchenry/codegraph'
   'docs/workflow.md'

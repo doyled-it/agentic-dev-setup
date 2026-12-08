@@ -49,18 +49,23 @@ assert_path_absent() {
   [[ ! -e $1 && ! -L $1 ]] || fail "$1 should be absent"
 }
 
+settings_without_marketplaces() {
+  "$REAL_NODE" -e "const s=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));delete s.extraKnownMarketplaces;console.log(JSON.stringify(s))" "$1"
+}
+
 seed_unrelated_configuration() {
   mkdir -p "$TEST_HOME/.claude/plugins" "$TEST_HOME/.codex"
   printf '%s\n' '{"hooks":{"Notification":[{"hooks":[{"type":"command","command":"notify-user"}]}]},"enabledPlugins":{"personal@other":true}}' >"$TEST_HOME/.claude/settings.json"
   printf '%s\n' '{"version":2,"plugins":{"personal@other":[{"scope":"user","installPath":"relative/plugin"}]}}' >"$TEST_HOME/.claude/plugins/installed_plugins.json"
   printf '%s\n' 'notify = ["notify-user"]' '[plugins."personal@other"]' 'enabled = true' >"$TEST_HOME/.codex/config.toml"
   cp "$TEST_HOME/.claude/settings.json" "$TEST_SANDBOX/settings.before"
+  settings_without_marketplaces "$TEST_HOME/.claude/settings.json" >"$TEST_SANDBOX/settings.before.stripped"
   cp "$TEST_HOME/.claude/plugins/installed_plugins.json" "$TEST_SANDBOX/plugins.before"
   cp "$TEST_HOME/.codex/config.toml" "$TEST_SANDBOX/config.before"
 }
 
 assert_unrelated_configuration_preserved() {
-  cmp -s "$TEST_HOME/.claude/settings.json" "$TEST_SANDBOX/settings.before" || fail 'Claude notification/plugin settings changed'
+  settings_without_marketplaces "$TEST_HOME/.claude/settings.json" | cmp -s - "$TEST_SANDBOX/settings.before.stripped" || fail 'Claude notification/plugin settings changed'
   cmp -s "$TEST_HOME/.claude/plugins/installed_plugins.json" "$TEST_SANDBOX/plugins.before" || fail 'unrelated Claude plugin registration changed'
   cmp -s "$TEST_HOME/.codex/config.toml" "$TEST_SANDBOX/config.before" || fail 'Codex notification/plugin configuration changed'
 }
@@ -84,8 +89,18 @@ new_sandbox() {
   TEST_BIN="$TEST_SANDBOX/bin"
   MOCK_LOG="$TEST_SANDBOX/commands.log"
   export TEST_SANDBOX TEST_HOME TEST_BIN MOCK_LOG
+  MOCK_ROOT="$ROOT/tests/fixtures/doyled-it-marketplace"
+  export MOCK_ROOT
   mkdir -p "$TEST_HOME" "$TEST_BIN"
   : >"$MOCK_LOG"
+  # The shim expands REAL_NODE when it runs, not when it is written.
+  # shellcheck disable=SC2016
+  printf '#!/usr/bin/env bash\nexec "$REAL_NODE" "$@"\n' >"$TEST_BIN/node"
+  chmod +x "$TEST_BIN/node"
+}
+
+closure_ids() {
+  "$REAL_NODE" "$MOCK_ROOT/scripts/plugin-set.cjs" "$@"
 }
 
 write_recording_mock() {
@@ -101,6 +116,57 @@ for arg in "$@"; do
   arg_number=$((arg_number + 1))
 done
 printf '\n' >>"$MOCK_LOG"
+prog=$(basename "$0")
+repo=${MOCK_MP_REPO:-doyled-it/doyled-it-skills}
+if [[ ${1-} == plugin && ${2-} == marketplace && ${3-} == add ]]; then
+  : >"$TEST_SANDBOX/mp-$prog"
+  if [[ $prog == claude ]]; then
+    mkdir -p "$HOME/.claude"
+    "$REAL_NODE" - "$HOME/.claude/settings.json" "$repo" <<'JS'
+const fs = require('node:fs');
+const [file, repo] = process.argv.slice(2);
+let s = {};
+if (fs.existsSync(file)) { try { s = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { process.exit(0); } }
+s.extraKnownMarketplaces = { ...(s.extraKnownMarketplaces ?? {}), 'doyled-it-skills': { source: { source: 'github', repo } } };
+fs.writeFileSync(file, JSON.stringify(s, null, 2));
+JS
+  fi
+  exit 0
+fi
+if [[ ${1-} == plugin && ${2-} == marketplace && ${3-} == list ]]; then
+  if [[ -f $TEST_SANDBOX/mp-$prog || ${MOCK_MP_PRESENT:-false} == true ]]; then
+    if [[ $prog == claude ]]; then
+      printf '[{"name":"doyled-it-skills","source":"github","repo":"%s","installLocation":"%s"}]\n' "$repo" "$MOCK_ROOT"
+    else
+      printf '{"marketplaces":[{"name":"doyled-it-skills","root":"%s","marketplaceSource":{"sourceType":"git","source":"https://github.com/%s.git"}}]}\n' "$MOCK_ROOT" "$repo"
+    fi
+  else
+    if [[ $prog == claude ]]; then printf '[]\n'; else printf '{"marketplaces":[]}\n'; fi
+  fi
+  exit 0
+fi
+if [[ $prog == codex && ${1-} == plugin && ${2-} == add && ${3-} == "${MOCK_FAIL_CODEX_ADD:-none}" ]]; then exit 11; fi
+if [[ $prog == claude && ${1-} == plugin && ${2-} == install && ${3-} == "${MOCK_FAIL_CLAUDE_INSTALL:-none}" ]]; then exit 12; fi
+if [[ ${1-} == plugin && ${2-} == list && ${MOCK_BAD_LIST:-} == fail ]]; then exit 13; fi
+if [[ ${1-} == plugin && ${2-} == list && ${MOCK_BAD_LIST:-} == garbage ]]; then printf 'this is not json\n'; exit 0; fi
+if [[ $prog == claude && ${1-} == plugin && ${2-} == marketplace && ${3-} == update && -f $HOME/.claude/settings.json ]]; then
+  "$REAL_NODE" -e "const fs=require('fs');const f=process.argv[1];const s=JSON.parse(fs.readFileSync(f,'utf8'));for(const m of Object.values(s.extraKnownMarketplaces??{}))delete m.autoUpdate;fs.writeFileSync(f,JSON.stringify(s,null,2))" "$HOME/.claude/settings.json"
+  exit 0
+fi
+if [[ $prog == claude && ${1-} == plugin && ${2-} == install && ${MOCK_SKIP_INSTALL:-false} == true ]]; then exit 0; fi
+if [[ $prog == claude && ${1-} == plugin && ${2-} == install ]]; then
+  name=${3%@*}
+  "$REAL_NODE" "$MOCK_ROOT/scripts/plugin-set.cjs" "$name" >>"$TEST_SANDBOX/claude-installed"
+  exit 0
+fi
+if [[ $prog == codex && ${1-} == plugin && ${2-} == list && ${MOCK_DUPES:-false} == true ]]; then
+  printf '{"installed":[{"pluginId":"superpowers@superpowers-marketplace","installed":true}]}\n'
+  exit 0
+fi
+if [[ $prog == claude && ${1-} == plugin && ${2-} == list && -f $TEST_SANDBOX/claude-installed ]]; then
+  { sort -u "$TEST_SANDBOX/claude-installed"; [[ ${MOCK_DUPES:-false} != true ]] || printf 'superpowers@superpowers-marketplace\n'; } | "$REAL_NODE" -e "const ids=require('fs').readFileSync(0,'utf8').split('\n').filter(Boolean);console.log(JSON.stringify(ids.map(id=>({id,enabled:true}))))"
+  exit 0
+fi
 if [[ ${1-} == plugin && ${2-} == list ]]; then
   if [[ ${MOCK_RETIRED_PLUGINS:-false} == true ]]; then
     if [[ $(basename "$0") == claude ]]; then
@@ -220,10 +286,10 @@ if [[ \$* == 'plugin list --json' ]]; then printf '[]\n'; exit 0; fi
 if [[ \$* == 'plugin marketplace list --json' ]]; then
   case "\$mode" in
     update-fail)
-      printf '%s\n' '[{"name":"superpowers-marketplace","repo":"obra/superpowers-marketplace"}]'
+      printf '%s\n' '[{"name":"doyled-it-skills","repo":"doyled-it/doyled-it-skills"}]'
       ;;
     mismatch)
-      printf '%s\n' '[{"name":"superpowers-marketplace","repo":"example/wrong-source"},{"name":"other","repo":"obra/superpowers-marketplace"}]'
+      printf '%s\n' '[{"name":"doyled-it-skills","repo":"example/wrong-source"},{"name":"other","repo":"doyled-it/doyled-it-skills"}]'
       ;;
     *)
       printf '%s\n' '[]'
@@ -231,17 +297,14 @@ if [[ \$* == 'plugin marketplace list --json' ]]; then
   esac
   exit 0
 fi
-if [[ \$mode == add-fail && \$* == 'plugin marketplace add obra/superpowers-marketplace' ]]; then
+if [[ \$mode == add-fail && \$* == 'plugin marketplace add doyled-it/doyled-it-skills' ]]; then
   exit 7
 fi
-if [[ \$mode == update-fail && \$* == 'plugin marketplace update superpowers-marketplace' ]]; then
+if [[ \$mode == update-fail && \$* == 'plugin marketplace update doyled-it-skills' ]]; then
   exit 8
 fi
-if [[ \$mode == core-fail && \$* == 'plugin install superpowers@superpowers-marketplace -y' ]]; then
+if [[ \$mode == core-fail && \$* == 'plugin install development-loop@doyled-it-skills -y' ]]; then
   exit 9
-fi
-if [[ \$mode == optional-fail && \$* == 'plugin install frontend-design@claude-plugins-official -y' ]]; then
-  exit 10
 fi
 exit 0
 MOCK
@@ -283,6 +346,7 @@ scenario_core_install_is_native_reversible_and_idempotent() {
   local claude_file
   local codex_file
   local canonical_file
+  local codex_expected
 
   new_sandbox
   write_recording_mock claude
@@ -303,18 +367,17 @@ scenario_core_install_is_native_reversible_and_idempotent() {
 
   run_install >"$TEST_SANDBOX/install.out"
 
-  assert_log_contains 'claude plugin marketplace add obra/superpowers-marketplace'
-  assert_log_contains 'claude plugin marketplace add doyled-it/claude-skills'
-  assert_log_contains 'claude plugin install superpowers@superpowers-marketplace'
-  assert_log_contains 'claude plugin install development-loop@doyled-it-skills'
-  assert_log_contains 'claude plugin install codegraph@doyled-it-skills'
-  assert_log_contains 'claude plugin install cross-repo-completeness@doyled-it-skills'
+  [[ $(grep -c '^claude plugin marketplace add ' "$MOCK_LOG") == 1 ]] || fail 'Claude must add exactly one marketplace'
+  [[ $(grep -c '^codex plugin marketplace add ' "$MOCK_LOG") == 1 ]] || fail 'Codex must add exactly one marketplace'
+  assert_log_contains 'claude plugin marketplace add doyled-it/doyled-it-skills'
+  assert_log_contains 'codex plugin marketplace add doyled-it/doyled-it-skills --ref main'
+  if grep -Eq 'superpowers-marketplace|claude-plugins-official|obra/superpowers' "$MOCK_LOG"; then fail 'installer touched a second marketplace'; fi
+  assert_log_contains 'claude plugin install development-loop@doyled-it-skills -y'
   assert_log_contains 'claude plugin install roadmap@doyled-it-skills -y'
-  assert_log_contains 'codex plugin marketplace add obra/superpowers-marketplace'
-  assert_log_contains 'codex plugin marketplace add doyled-it/claude-skills'
-  assert_log_contains 'codex plugin add superpowers@superpowers-marketplace'
-  assert_log_contains 'codex plugin add development-loop@doyled-it-skills'
-  assert_log_contains 'codex plugin add roadmap@doyled-it-skills'
+  if grep -Fq 'claude plugin install superpowers@' "$MOCK_LOG"; then fail 'Claude must get dependencies from plugin dependencies, not direct installs'; fi
+  codex_expected=$(closure_ids development-loop roadmap | sed 's/.*/codex plugin add &/')
+  [[ $(grep '^codex plugin add ' "$MOCK_LOG" | sed -n '1,$p') == "$codex_expected" ]] || fail 'Codex did not add the exact dependency-ordered set'
+  assert_file_contains "$TEST_HOME/.claude/settings.json" '"autoUpdate": true'
   assert_log_contains 'codex features enable multi_agent'
   assert_log_contains 'codegraph telemetry off'
   assert_log_contains 'codegraph install --yes --target claude,codex'
@@ -355,6 +418,10 @@ scenario_core_install_is_native_reversible_and_idempotent() {
   cmp -s "$codex_file" "$TEST_SANDBOX/codex.first" || fail 'Codex instructions changed on second install'
   cmp -s "$canonical_file" "$TEST_SANDBOX/canonical.first" || fail 'canonical instructions changed on second install'
   assert_unrelated_configuration_preserved
+  [[ $(grep -c '^claude plugin marketplace add ' "$MOCK_LOG") == 1 ]] || fail 'repeat setup added the marketplace again'
+  assert_log_contains 'claude plugin marketplace update doyled-it-skills'
+  assert_log_contains 'codex plugin marketplace upgrade doyled-it-skills'
+  assert_file_contains "$TEST_HOME/.claude/settings.json" '"autoUpdate": true'
   [[ $(grep -Fxc 'claude plugin install roadmap@doyled-it-skills -y' "$MOCK_LOG") == 2 ]] || fail 'repeat setup did not request roadmap once per Claude install'
   [[ $(grep -Fxc 'codex plugin add roadmap@doyled-it-skills' "$MOCK_LOG") == 2 ]] || fail 'repeat setup did not request roadmap once per Codex install'
 
@@ -455,8 +522,9 @@ scenario_restore_removes_files_that_were_absent() {
   pass 'restore removes files that were originally absent'
 }
 
-scenario_full_installs_exact_official_set_for_both_agents() {
+scenario_full_installs_the_doyled_it_set_for_both_agents() {
   local plugin
+  local expected
   new_sandbox
   write_recording_mock claude
   write_recording_mock codex
@@ -464,24 +532,197 @@ scenario_full_installs_exact_official_set_for_both_agents() {
   write_npm_mock
   write_full_runtime_mocks
   run_install --full >"$TEST_SANDBOX/install.out"
-  if grep -Fq 'plugin install context7@' "$MOCK_LOG" || grep -Fq 'plugin add context7@' "$MOCK_LOG"; then
-    fail 'full installation must not install Context7'
-  fi
-  assert_log_contains 'claude plugin marketplace add anthropics/claude-plugins-official'
-  assert_log_contains 'codex plugin marketplace add anthropics/claude-plugins-official --ref main'
-  for plugin in code-review code-simplifier claude-md-management frontend-design plugin-dev skill-creator mcp-server-dev pyright-lsp typescript-lsp; do
-    assert_log_contains "claude plugin install $plugin@claude-plugins-official"
-    assert_log_contains "codex plugin add $plugin@claude-plugins-official"
+  for plugin in development-loop roadmap nonfiction-superpowers skill-craft interface-craft workspace-skills; do
+    assert_log_contains "claude plugin install $plugin@doyled-it-skills -y"
   done
-  assert_log_contains 'claude plugin install claude-security@claude-plugins-official'
+  expected=$(closure_ids development-loop roadmap nonfiction-superpowers skill-craft interface-craft workspace-skills | grep -v '^claude-security@' | sed 's/.*/codex plugin add &/')
+  [[ $(grep '^codex plugin add ' "$MOCK_LOG") == "$expected" ]] || fail 'Codex did not add the full set in dependency order'
   if grep -Fq 'codex plugin add claude-security@' "$MOCK_LOG"; then fail 'Claude Security requires the Claude Workflow tool'; fi
+  if grep -Eq 'plugin (install|add) (context7|playwright)@' "$MOCK_LOG"; then fail 'context7 and playwright are not installed as plugins'; fi
+  if grep -Fq 'claude-plugins-official' <(grep -v 'plugin uninstall\|plugin remove' "$MOCK_LOG"); then fail 'full install must not use the official marketplace'; fi
   assert_log_contains 'npm install -g pyright@1.1.414 typescript-language-server@6.0.2 typescript@6.0.3 @playwright/mcp@0.0.83'
   assert_log_contains 'runtime protocol verification'
   assert_log_contains 'claude mcp add --scope user agentic-playwright'
   assert_log_contains 'codex mcp add agentic-playwright'
   run_install --full >"$TEST_SANDBOX/second-full.out"
   [[ $(grep -c '^npm install -g pyright@' "$MOCK_LOG") -eq 1 ]] || fail 'repeat full installation reinstalled matching npm runtimes'
-  pass 'full mode installs the selected official-marketplace plugin set'
+  pass 'full mode installs the doyled-it plugin set and the runtimes'
+}
+
+scenario_plugins_option_replaces_roots_and_validates_names() {
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codex
+  write_recording_mock codegraph
+  write_npm_mock
+  run_install --plugins skill-craft,printable-parts --skip-codegraph --skip-instructions >"$TEST_SANDBOX/install.out"
+  assert_log_contains 'claude plugin install skill-craft@doyled-it-skills -y'
+  assert_log_contains 'claude plugin install printable-parts@doyled-it-skills -y'
+  assert_log_contains 'codex plugin add text-to-cad@doyled-it-skills'
+  if grep -Fq 'plugin install development-loop@' "$MOCK_LOG"; then fail '--plugins must replace the default roots'; fi
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codex
+  if run_install --plugins no-such-plugin --skip-codegraph --skip-instructions >"$TEST_SANDBOX/bad.out" 2>&1; then fail 'unknown plugin name must fail'; fi
+  assert_file_contains "$TEST_SANDBOX/bad.out" 'no-such-plugin'
+  pass '--plugins replaces the roots and rejects unknown names'
+}
+
+scenario_legacy_marketplace_alias_is_a_match() {
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codex
+  MOCK_MP_PRESENT=true MOCK_MP_REPO=doyled-it/claude-skills run_install --skip-codegraph --skip-instructions >"$TEST_SANDBOX/alias.out"
+  assert_log_contains 'claude plugin marketplace update doyled-it-skills'
+  assert_log_contains 'codex plugin marketplace upgrade doyled-it-skills'
+  if grep -Fq 'marketplace add' "$MOCK_LOG"; then fail 'legacy alias must update, not add'; fi
+  new_sandbox
+  write_recording_mock claude
+  if MOCK_MP_PRESENT=true MOCK_MP_REPO=someone/else run_install --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/foreign.out" 2>&1; then fail 'foreign source with the same name must fail'; fi
+  assert_file_contains "$TEST_SANDBOX/foreign.out" 'does not match expected source'
+  pass 'legacy repository name is accepted and a foreign source is rejected'
+}
+
+scenario_one_codex_plugin_failure_is_counted_and_others_install() {
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codex
+  MOCK_FAIL_CODEX_ADD=code-review@doyled-it-skills
+  export MOCK_FAIL_CODEX_ADD
+  if run_install --plugins workspace-skills --skip-codegraph --skip-instructions >"$TEST_SANDBOX/fail.out" 2>&1; then fail 'a failing Codex plugin must produce a nonzero exit'; fi
+  unset MOCK_FAIL_CODEX_ADD
+  assert_log_contains 'codex plugin add typescript-lsp@doyled-it-skills'
+  assert_log_contains 'codex plugin add workspace-skills@doyled-it-skills'
+  assert_file_contains "$TEST_SANDBOX/fail.out" 'code-review@doyled-it-skills'
+  assert_file_contains "$TEST_SANDBOX/fail.out" 'plugin installation(s) failed'
+  pass 'one failing Codex plugin is counted while the rest install'
+}
+
+scenario_missing_plugin_set_script_fails_codex_only() {
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codex
+  local broken="$TEST_SANDBOX/broken-root"
+  mkdir -p "$broken/.claude-plugin"
+  MOCK_ROOT="$broken"
+  export MOCK_ROOT
+  if run_install --skip-codegraph --skip-instructions >"$TEST_SANDBOX/broken.out" 2>&1; then fail 'missing plugin-set.cjs must fail the Codex step'; fi
+  assert_file_contains "$TEST_SANDBOX/broken.out" 'plugin-set.cjs'
+  if grep -Fq 'codex plugin add' "$MOCK_LOG"; then fail 'Codex plugins were added without a resolved set'; fi
+  pass 'a missing plugin-set.cjs fails loudly instead of installing roots only'
+}
+
+scenario_autoupdate_write_is_safe() {
+  new_sandbox
+  write_recording_mock claude
+  seed_unrelated_configuration
+  run_install --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/a.out"
+  assert_file_contains "$TEST_HOME/.claude/settings.json" '"autoUpdate": true'
+  assert_unrelated_configuration_preserved
+  [[ -d $TEST_HOME/.config/agentic-dev-setup/settings-backups ]] || fail 'settings were not backed up before the autoUpdate write'
+  local before_backups
+  before_backups=$(find "$TEST_HOME/.config/agentic-dev-setup/settings-backups" -type f | wc -l | tr -d ' ')
+  run_install --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/b.out"
+  assert_file_contains "$TEST_HOME/.claude/settings.json" '"autoUpdate": true'
+  assert_unrelated_configuration_preserved
+  [[ $(find "$TEST_HOME/.config/agentic-dev-setup/settings-backups" -type f | wc -l | tr -d ' ') -eq $((before_backups + 1)) ]] || fail 'the update that stripped autoUpdate was not re-enabled with exactly one more backup'
+  cp "$TEST_HOME/.claude/settings.json" "$TEST_SANDBOX/settings.after-second"
+  new_sandbox
+  write_recording_mock claude
+  mkdir -p "$TEST_HOME/.claude" "$TEST_SANDBOX/dotfiles"
+  printf '{"keep":true}\n' >"$TEST_SANDBOX/dotfiles/settings.json"
+  ln -s "$TEST_SANDBOX/dotfiles/settings.json" "$TEST_HOME/.claude/settings.json"
+  run_install --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/link.out"
+  [[ -L $TEST_HOME/.claude/settings.json ]] || fail 'symlinked settings were replaced by a file'
+  assert_file_contains "$TEST_SANDBOX/dotfiles/settings.json" '"autoUpdate": true'
+  assert_file_contains "$TEST_SANDBOX/dotfiles/settings.json" '"keep": true'
+  new_sandbox
+  write_recording_mock claude
+  mkdir -p "$TEST_HOME/.claude"
+  printf '{not json' >"$TEST_HOME/.claude/settings.json"
+  cp "$TEST_HOME/.claude/settings.json" "$TEST_SANDBOX/invalid.before"
+  if run_install --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/c.out" 2>&1; then fail 'invalid settings JSON must fail'; fi
+  cmp -s "$TEST_HOME/.claude/settings.json" "$TEST_SANDBOX/invalid.before" || fail 'invalid settings file was modified'
+  pass 'autoUpdate is written after add, backed up, idempotent and refuses invalid JSON'
+}
+
+scenario_unreadable_plugin_list_only_warns() {
+  local mode
+  for mode in fail garbage; do
+    new_sandbox
+    write_recording_mock claude
+    write_recording_mock codex
+    if ! MOCK_BAD_LIST=$mode run_install --skip-codegraph --skip-instructions >"$TEST_SANDBOX/list-$mode.out" 2>&1; then
+      cat "$TEST_SANDBOX/list-$mode.out" >&2
+      fail "an unreadable plugin list ($mode) must not fail the install"
+    fi
+    assert_file_contains "$TEST_SANDBOX/list-$mode.out" 'could not read the Claude Code plugin list'
+    assert_file_contains "$TEST_SANDBOX/list-$mode.out" 'could not read the claude plugin list'
+    assert_file_contains "$TEST_SANDBOX/list-$mode.out" 'could not read the codex plugin list'
+    assert_log_contains 'codex plugin add roadmap@doyled-it-skills'
+  done
+  pass 'an unreadable plugin list only warns, for failing and garbage output'
+}
+
+scenario_dangling_settings_symlink_is_refused_and_kept() {
+  new_sandbox
+  write_recording_mock claude
+  mkdir -p "$TEST_HOME/.claude"
+  ln -s "$TEST_SANDBOX/missing-dotfiles/settings.json" "$TEST_HOME/.claude/settings.json"
+  if run_install --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/dangling.out" 2>&1; then fail 'a dangling settings symlink must fail'; fi
+  assert_file_contains "$TEST_SANDBOX/dangling.out" 'dangling symlink'
+  [[ -L $TEST_HOME/.claude/settings.json ]] || fail 'the dangling symlink was replaced'
+  pass 'a dangling settings symlink is refused and left in place'
+}
+
+scenario_claude_install_and_marketplace_failures_name_the_target() {
+  new_sandbox
+  write_recording_mock claude
+  if MOCK_FAIL_CLAUDE_INSTALL=development-loop@doyled-it-skills run_install --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/inst.out" 2>&1; then fail 'a failing Claude plugin install must fail the run'; fi
+  assert_file_contains "$TEST_SANDBOX/inst.out" 'could not install development-loop@doyled-it-skills for Claude Code'
+  assert_file_contains "$TEST_SANDBOX/inst.out" 'plugin installation(s) failed'
+  assert_log_contains 'claude plugin install roadmap@doyled-it-skills -y'
+  new_sandbox
+  write_failing_claude_mock add-fail
+  if run_install --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/add.out" 2>&1; then fail 'a failing marketplace add must stay fatal'; fi
+  assert_file_contains "$TEST_SANDBOX/add.out" 'could not add the doyled-it-skills marketplace to Claude Code'
+  pass 'Claude plugin and marketplace failures name their target'
+}
+
+scenario_missing_claude_plugin_is_reported() {
+  new_sandbox
+  write_recording_mock claude
+  if MOCK_SKIP_INSTALL=true run_install --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/miss.out" 2>&1; then fail 'a plugin missing after install must fail'; fi
+  assert_file_contains "$TEST_SANDBOX/miss.out" 'is missing or has disabled'
+  assert_file_contains "$TEST_SANDBOX/miss.out" 'plugin installation(s) failed'
+  pass 'a Claude plugin that did not install is reported and fails the run'
+}
+
+scenario_old_marketplace_duplicates_warn_and_are_not_removed() {
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codex
+  MOCK_DUPES=true run_install --skip-codegraph --skip-instructions >"$TEST_SANDBOX/dupes.out" 2>&1
+  assert_file_contains "$TEST_SANDBOX/dupes.out" 'superpowers@superpowers-marketplace'
+  assert_file_contains "$TEST_SANDBOX/dupes.out" 'docs/removal.md'
+  if grep -Eq 'plugin (uninstall|remove) superpowers@' "$MOCK_LOG"; then fail 'duplicate preflight must not delete anything'; fi
+  pass 'old-marketplace duplicates are reported and left alone'
+}
+
+scenario_missing_node_fails_before_changes() {
+  new_sandbox
+  write_recording_mock claude
+  rm "$TEST_BIN/node"
+  local sysbin="$TEST_SANDBOX/sysbin"
+  local tool
+  mkdir -p "$sysbin"
+  for tool in awk basename cat chmod cmp cp date dirname find grep head ln mkdir mktemp mv rm sed sort tail tr uname wc; do
+    ln -s "$(command -v "$tool")" "$sysbin/$tool"
+  done
+  if env HOME="$TEST_HOME" PATH="$TEST_BIN:$sysbin" MOCK_LOG="$MOCK_LOG" "$BASH" "$ROOT/install.sh" --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/nonode.out" 2>&1; then fail 'missing Node.js must fail'; fi
+  assert_file_contains "$TEST_SANDBOX/nonode.out" 'Node.js'
+  [[ ! -s $MOCK_LOG ]] || fail 'missing Node.js was detected after agent state changed'
+  pass 'missing Node.js is detected before any change'
 }
 
 scenario_full_runtime_failures_are_fatal() {
@@ -646,7 +887,7 @@ scenario_dry_run_makes_no_changes() {
   cmp -s "$TEST_HOME/.codex/AGENTS.md" "$TEST_SANDBOX/codex.before" || fail 'dry-run changed Codex instructions'
   assert_unrelated_configuration_preserved
   assert_file_contains "$TEST_SANDBOX/install.out" 'Would install core plugins'
-  assert_file_contains "$TEST_SANDBOX/install.out" 'Would install the extended official-marketplace plugin set'
+  assert_file_contains "$TEST_SANDBOX/install.out" 'Would install the full doyled-it plugin set'
   pass 'dry-run reports work without changing the system'
 }
 
@@ -729,12 +970,12 @@ scenario_marketplace_and_plugin_failures_are_not_masked() {
     fi
     case "$mode" in
       add-fail)
-        if grep -Fq 'plugin marketplace update superpowers-marketplace' "$MOCK_LOG"; then
+        if grep -Fq 'plugin marketplace update doyled-it-skills' "$MOCK_LOG"; then
           fail 'marketplace add failure was masked by an update attempt'
         fi
         ;;
       update-fail)
-        if grep -Fq 'plugin marketplace add obra/superpowers-marketplace' "$MOCK_LOG"; then
+        if grep -Fq 'plugin marketplace add doyled-it/doyled-it-skills' "$MOCK_LOG"; then
           fail 'known marketplace update failure fell back to add'
         fi
         ;;
@@ -744,14 +985,6 @@ scenario_marketplace_and_plugin_failures_are_not_masked() {
     esac
   done
 
-  new_sandbox
-  write_failing_claude_mock optional-fail
-  write_full_runtime_mocks
-  if run_install --claude-only --skip-codegraph --skip-instructions --full >"$TEST_SANDBOX/install.out" 2>&1; then
-    fail 'optional plugin failure should produce a final nonzero exit'
-  fi
-  assert_log_contains 'claude plugin install typescript-lsp@claude-plugins-official -y'
-  assert_file_contains "$TEST_SANDBOX/install.out" 'optional full-plugin installation(s) failed'
   pass 'marketplace and plugin failures preserve their real failure semantics'
 }
 
@@ -761,7 +994,18 @@ scenario_missing_codegraph_installs_known_good_package
 scenario_missing_codegraph_requires_npm
 scenario_malformed_markers_fail_without_changes
 scenario_restore_removes_files_that_were_absent
-scenario_full_installs_exact_official_set_for_both_agents
+scenario_full_installs_the_doyled_it_set_for_both_agents
+scenario_plugins_option_replaces_roots_and_validates_names
+scenario_legacy_marketplace_alias_is_a_match
+scenario_one_codex_plugin_failure_is_counted_and_others_install
+scenario_missing_plugin_set_script_fails_codex_only
+scenario_autoupdate_write_is_safe
+scenario_old_marketplace_duplicates_warn_and_are_not_removed
+scenario_unreadable_plugin_list_only_warns
+scenario_dangling_settings_symlink_is_refused_and_kept
+scenario_claude_install_and_marketplace_failures_name_the_target
+scenario_missing_claude_plugin_is_reported
+scenario_missing_node_fails_before_changes
 scenario_full_runtime_failures_are_fatal
 scenario_full_runtime_rejects_shadowed_tools_and_foreign_mcp
 scenario_full_retires_only_selected_agent_plugins

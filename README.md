@@ -21,14 +21,14 @@ The default install adds the core workflow. To install the full toolset and its 
 ./install.sh --full
 ```
 
-Full setup installs 15 native plugins in Claude Code and 14 in Codex, plus the official Playwright MCP server as `agentic-playwright`. It downloads pinned language servers and matching Chromium, supplies missing GitHub CLI and Python helpers, and verifies both language servers and browser navigation automatically. Context7 is excluded. See [full setup details](docs/tools.md#extended-plugin-tier) and the additional requirements below.
+Full setup installs 17 native plugins in Claude Code and 16 in Codex, all from the one doyled-it marketplace, plus the official Playwright MCP server as `agentic-playwright`. It downloads pinned language servers and matching Chromium, supplies missing GitHub CLI and Python helpers, and verifies both language servers and browser navigation automatically. Context7 and the thin Playwright plugin are excluded and removed if present. See [full setup details](docs/tools.md#extended-plugin-tier) and the additional requirements below.
 
 ## What the default installs
 
 - A canonical global `AGENTS.md` at `~/.config/agentic-dev-setup/AGENTS.md`.
 - Managed instruction blocks for Claude Code and Codex. Existing content outside the blocks stays intact.
-- [Superpowers](https://github.com/obra/superpowers), installed through its native marketplace.
-- My [development-loop, codegraph, cross-repo-completeness, and roadmap plugins](https://github.com/doyled-it/claude-skills).
+- The single [doyled-it-skills marketplace](https://github.com/doyled-it/doyled-it-skills), the only marketplace this installer adds.
+- Its `development-loop` and `roadmap` plugins. Their dependencies bring [Superpowers](https://github.com/obra/superpowers), `codegraph`, `cross-repo-completeness`, `stress-test` and `interface-craft` as live upstream plugins, so nothing is installed from a second marketplace.
 - [CodeGraph](https://github.com/colbymchenry/codegraph) configuration with telemetry disabled. Bootstrap indexes only paths supplied with `--index`; development tasks initialize missing indexes in the repositories they need to inspect.
 - Codex multi-agent support when Codex is present.
 
@@ -42,7 +42,8 @@ For programs spanning several issues, workers, or sessions, the instructions rou
 
 | Option | Effect |
 | --- | --- |
-| `--full` | Add the selected official plugins, download their runtimes, register Playwright MCP, and verify language servers and browser navigation. |
+| `--full` | Add `nonfiction-superpowers`, `skill-craft`, `interface-craft` and `workspace-skills` with their dependencies, download the runtimes, register Playwright MCP, and verify language servers and browser navigation. |
+| `--plugins LIST` | Install these comma-separated doyled-it plugins instead of the default roots, for example `--plugins skill-craft,printable-parts`. |
 | `--claude-only` | Configure Claude Code and fail if its CLI is missing. |
 | `--codex-only` | Configure Codex and fail if its CLI is missing. |
 | `--skip-codegraph` | Leave the CodeGraph CLI and agent registration alone. |
@@ -50,6 +51,8 @@ For programs spanning several issues, workers, or sessions, the instructions rou
 | `--no-multi-agent` | Do not enable the Codex multi-agent feature. |
 | `--dry-run` | Print intended actions without changing the system. |
 | `--index PATH` | Initialize or sync one repository after setup. Repeat for more paths. |
+
+Claude Code resolves plugin dependencies itself. Codex ignores them, so the installer expands the set with the marketplace's `scripts/plugin-set.cjs` and adds each plugin, counting any failure and continuing. It turns on `autoUpdate` for the marketplace in Claude Code after every add or update, because re-adding a marketplace drops it. Codex has no such setting, so it refreshes when you rerun the installer. Claude Security is skipped on Codex. If an earlier setup left copies from `superpowers-marketplace` or `claude-plugins-official`, the installer warns that they load twice and leaves removal to you ([removal](docs/removal.md)).
 
 Examples:
 
