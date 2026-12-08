@@ -155,7 +155,7 @@ parse_args() {
     die '--skip-codegraph cannot be combined with --index'
   fi
   if [[ -n $PLUGINS_OPTION ]]; then
-    IFS=',' read -r -a PLUGIN_ROOTS <<<"$PLUGINS_OPTION"
+    IFS=',' read -r -a PLUGIN_ROOTS <<<"${PLUGINS_OPTION// /}"
   elif [[ $FULL_INSTALL == true ]]; then
     # shellcheck disable=SC2206
     PLUGIN_ROOTS=($CORE_PLUGINS $FULL_PLUGINS)
@@ -576,15 +576,19 @@ verify_claude_set() {
   local inventory="$WORK_DIR/claude-installed.json"
   local missing
   claude plugin list --json >"$inventory"
-  missing=$(node - "$inventory" "$expected" <<'JS'
+  if ! missing=$(node - "$inventory" "$expected" <<'JS'
 const fs = require('node:fs');
 const [file, expected] = process.argv.slice(2);
 const installed = JSON.parse(fs.readFileSync(file, 'utf8'));
+if (!Array.isArray(installed)) throw new Error('unexpected plugin list shape');
 const have = new Set(installed.filter((item) => item.enabled !== false).map((item) => item.id));
 const want = fs.readFileSync(expected, 'utf8').split('\n').filter(Boolean);
 console.log(want.filter((id) => !have.has(id)).join(' '));
 JS
-  )
+  ); then
+    warn 'could not read the Claude Code plugin list to verify the install'
+    return 0
+  fi
   if [[ -n $missing ]]; then
     warn "Claude Code is missing or has disabled: $missing"
     SET_FAILURES=$((SET_FAILURES + 1))
@@ -605,12 +609,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const [file, name, backupDir, repo] = process.argv.slice(2);
 const fail = (message) => { process.stderr.write(`${message}\n`); process.exit(1); };
+let target = file;
+try { target = fs.realpathSync(file); } catch { /* absent: created below */ }
 let stat = null;
-try { stat = fs.lstatSync(file); } catch { /* absent: created below */ }
-if (stat && (stat.isSymbolicLink() || !stat.isFile())) fail(`${file} must be a regular file`);
+try { stat = fs.statSync(target); } catch { /* absent: created below */ }
+if (stat && !stat.isFile()) fail(`${file} must resolve to a regular file`);
 let settings = {};
 if (stat) {
-  try { settings = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { fail(`${file} is not valid JSON; fix it and rerun`); }
+  try { settings = JSON.parse(fs.readFileSync(target, 'utf8')); } catch { fail(`${file} is not valid JSON; fix it and rerun`); }
 }
 settings.extraKnownMarketplaces ??= {};
 // Declared by "marketplace add"; recreated here when the marketplace came from another scope.
@@ -618,15 +624,15 @@ const entry = (settings.extraKnownMarketplaces[name] ??= { source: { source: 'gi
 if (entry.autoUpdate === true) { console.log('current'); process.exit(0); }
 if (stat) {
   fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
-  fs.copyFileSync(file, path.join(backupDir, 'settings.json'));
+  fs.copyFileSync(target, path.join(backupDir, 'settings.json'));
   fs.chmodSync(path.join(backupDir, 'settings.json'), 0o600);
 } else {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.mkdirSync(path.dirname(target), { recursive: true });
 }
 entry.autoUpdate = true;
-const temp = `${file}.agentic-dev-setup.tmp`;
+const temp = `${target}.agentic-dev-setup.${process.pid}.tmp`;
 fs.writeFileSync(temp, `${JSON.stringify(settings, null, 2)}\n`, { mode: stat ? stat.mode & 0o777 : 0o600 });
-fs.renameSync(temp, file);
+fs.renameSync(temp, target);
 console.log('changed');
 JS
   ); then
@@ -643,17 +649,20 @@ warn_old_marketplace_duplicates() {
   local inventory="$WORK_DIR/$host-duplicates.json"
   local found
   "$host" plugin list --json >"$inventory"
-  found=$(node - "$inventory" "$host" "$set_file" "$LEGACY_MARKETPLACE_NAMES" <<'JS'
+  if ! found=$(node - "$inventory" "$host" "$set_file" "$LEGACY_MARKETPLACE_NAMES" <<'JS'
 const fs = require('node:fs');
 const [file, host, setFile, legacy] = process.argv.slice(2);
 const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-const ids = host === 'claude' ? data.map((i) => i.id) :
-  data.installed.filter((i) => i.installed).map((i) => i.pluginId);
+const ids = host === 'claude' ? (Array.isArray(data) ? data : []).map((i) => i.id) :
+  (data.installed ?? []).filter((i) => i.installed).map((i) => i.pluginId);
 const names = new Set(fs.readFileSync(setFile, 'utf8').split('\n').filter(Boolean).map((id) => id.split('@')[0]));
 const old = new Set(legacy.split(' '));
 console.log(ids.filter((id) => { const [n, m] = id.split('@'); return names.has(n) && old.has(m); }).join(' '));
 JS
-  )
+  ); then
+    warn "could not read the $host plugin list to look for duplicate copies"
+    return 0
+  fi
   if [[ -n $found ]]; then
     warn "$host also has copies of doyled-it plugins from other marketplaces, so they load twice: $found"
     warn 'Remove them as described in docs/removal.md; this installer never deletes them.'

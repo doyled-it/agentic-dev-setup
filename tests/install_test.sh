@@ -146,6 +146,11 @@ if [[ ${1-} == plugin && ${2-} == marketplace && ${3-} == list ]]; then
   exit 0
 fi
 if [[ $prog == codex && ${1-} == plugin && ${2-} == add && ${3-} == "${MOCK_FAIL_CODEX_ADD:-none}" ]]; then exit 11; fi
+if [[ $prog == claude && ${1-} == plugin && ${2-} == marketplace && ${3-} == update && -f $HOME/.claude/settings.json ]]; then
+  "$REAL_NODE" -e "const fs=require('fs');const f=process.argv[1];const s=JSON.parse(fs.readFileSync(f,'utf8'));for(const m of Object.values(s.extraKnownMarketplaces??{}))delete m.autoUpdate;fs.writeFileSync(f,JSON.stringify(s,null,2))" "$HOME/.claude/settings.json"
+  exit 0
+fi
+if [[ $prog == claude && ${1-} == plugin && ${2-} == install && ${MOCK_SKIP_INSTALL:-false} == true ]]; then exit 0; fi
 if [[ $prog == claude && ${1-} == plugin && ${2-} == install ]]; then
   name=${3%@*}
   "$REAL_NODE" "$MOCK_ROOT/scripts/plugin-set.cjs" "$name" >>"$TEST_SANDBOX/claude-installed"
@@ -614,10 +619,20 @@ scenario_autoupdate_write_is_safe() {
   [[ -d $TEST_HOME/.config/agentic-dev-setup/settings-backups ]] || fail 'settings were not backed up before the autoUpdate write'
   local before_backups
   before_backups=$(find "$TEST_HOME/.config/agentic-dev-setup/settings-backups" -type f | wc -l | tr -d ' ')
-  cp "$TEST_HOME/.claude/settings.json" "$TEST_SANDBOX/settings.after-first"
   run_install --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/b.out"
   assert_file_contains "$TEST_HOME/.claude/settings.json" '"autoUpdate": true'
-  [[ $(find "$TEST_HOME/.config/agentic-dev-setup/settings-backups" -type f | wc -l | tr -d ' ') -ge $before_backups ]] || fail 'backups vanished'
+  assert_unrelated_configuration_preserved
+  [[ $(find "$TEST_HOME/.config/agentic-dev-setup/settings-backups" -type f | wc -l | tr -d ' ') -eq $((before_backups + 1)) ]] || fail 'the update that stripped autoUpdate was not re-enabled with exactly one more backup'
+  cp "$TEST_HOME/.claude/settings.json" "$TEST_SANDBOX/settings.after-second"
+  new_sandbox
+  write_recording_mock claude
+  mkdir -p "$TEST_HOME/.claude" "$TEST_SANDBOX/dotfiles"
+  printf '{"keep":true}\n' >"$TEST_SANDBOX/dotfiles/settings.json"
+  ln -s "$TEST_SANDBOX/dotfiles/settings.json" "$TEST_HOME/.claude/settings.json"
+  run_install --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/link.out"
+  [[ -L $TEST_HOME/.claude/settings.json ]] || fail 'symlinked settings were replaced by a file'
+  assert_file_contains "$TEST_SANDBOX/dotfiles/settings.json" '"autoUpdate": true'
+  assert_file_contains "$TEST_SANDBOX/dotfiles/settings.json" '"keep": true'
   new_sandbox
   write_recording_mock claude
   mkdir -p "$TEST_HOME/.claude"
@@ -626,6 +641,15 @@ scenario_autoupdate_write_is_safe() {
   if run_install --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/c.out" 2>&1; then fail 'invalid settings JSON must fail'; fi
   cmp -s "$TEST_HOME/.claude/settings.json" "$TEST_SANDBOX/invalid.before" || fail 'invalid settings file was modified'
   pass 'autoUpdate is written after add, backed up, idempotent and refuses invalid JSON'
+}
+
+scenario_missing_claude_plugin_is_reported() {
+  new_sandbox
+  write_recording_mock claude
+  if MOCK_SKIP_INSTALL=true run_install --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/miss.out" 2>&1; then fail 'a plugin missing after install must fail'; fi
+  assert_file_contains "$TEST_SANDBOX/miss.out" 'is missing or has disabled'
+  assert_file_contains "$TEST_SANDBOX/miss.out" 'plugin installation(s) failed'
+  pass 'a Claude plugin that did not install is reported and fails the run'
 }
 
 scenario_old_marketplace_duplicates_warn_and_are_not_removed() {
@@ -643,6 +667,7 @@ scenario_missing_node_fails_before_changes() {
   new_sandbox
   write_recording_mock claude
   rm "$TEST_BIN/node"
+  if [[ -x /usr/bin/node || -x /bin/node ]]; then pass 'skipped: node lives in a system path here'; return; fi
   if env HOME="$TEST_HOME" PATH="$TEST_BIN:/usr/bin:/bin" MOCK_LOG="$MOCK_LOG" bash "$ROOT/install.sh" --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/nonode.out" 2>&1; then fail 'missing Node.js must fail'; fi
   assert_file_contains "$TEST_SANDBOX/nonode.out" 'Node.js'
   [[ ! -s $MOCK_LOG ]] || fail 'missing Node.js was detected after agent state changed'
@@ -925,6 +950,7 @@ scenario_one_codex_plugin_failure_is_counted_and_others_install
 scenario_missing_plugin_set_script_fails_codex_only
 scenario_autoupdate_write_is_safe
 scenario_old_marketplace_duplicates_warn_and_are_not_removed
+scenario_missing_claude_plugin_is_reported
 scenario_missing_node_fails_before_changes
 scenario_full_runtime_failures_are_fatal
 scenario_full_runtime_rejects_shadowed_tools_and_foreign_mcp
