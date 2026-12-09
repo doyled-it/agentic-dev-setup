@@ -135,6 +135,10 @@ done
 printf '\n' >>"$MOCK_LOG"
 prog=$(basename "$0")
 repo=${MOCK_MP_REPO:-doyled-it/doyled-it-skills}
+if [[ ${MOCK_RETIRED_PLUGINS:-false} == local && ${1-} == plugin && ${2-} == uninstall ]]; then
+  printf 'Plugin "%s" is installed in local scope, not user. Use --scope local to uninstall.\n' "${3-}" >&2
+  exit 1
+fi
 if [[ ${1-} == plugin && ${2-} == marketplace && ${3-} == add ]]; then
   : >"$TEST_SANDBOX/mp-$prog"
   if [[ $prog == claude ]]; then
@@ -189,9 +193,9 @@ if [[ ${1-} == plugin && ${2-} == marketplace && ${3-} == remove && -f $TEST_SAN
   mv "$TEST_SANDBOX/legacy-mp-$prog.tmp" "$TEST_SANDBOX/legacy-mp-$prog"
   exit 0
 fi
-if [[ $prog == codex && ${1-} == plugin && ${2-} == add && ${3-} != "${MOCK_FAIL_CODEX_ADD:-none}" ]]; then printf '%s\n' "${3-}" >>"$TEST_SANDBOX/codex-installed"; fi
+if [[ $prog == codex && ${1-} == plugin && ${2-} == add && ${3-} != "${MOCK_FAIL_CODEX_ADD:-none}" && ${3-} != "${MOCK_UNRECORDED_CODEX_ADD:-none}" ]]; then printf '%s\n' "${3-}" >>"$TEST_SANDBOX/codex-installed"; fi
 if [[ ${1-} == plugin && ${2-} == list && -f $TEST_SANDBOX/legacy-$prog && ${MOCK_BAD_LIST:-} == '' ]]; then
-  { sort -u "$TEST_SANDBOX/$prog-installed" 2>/dev/null || true; cat "$TEST_SANDBOX/legacy-$prog"; } | "$REAL_NODE" -e "const ids=require('fs').readFileSync(0,'utf8').split('\n').filter(Boolean);const prog=process.argv[1];console.log(JSON.stringify(prog==='claude'?ids.map(id=>({id,enabled:true})):{installed:ids.map(pluginId=>({pluginId,installed:true}))}))" "$prog"
+  { sort -u "$TEST_SANDBOX/$prog-installed" 2>/dev/null || true; cat "$TEST_SANDBOX/legacy-$prog"; } | "$REAL_NODE" -e "const ids=require('fs').readFileSync(0,'utf8').split('\n').filter(Boolean);const prog=process.argv[1];console.log(JSON.stringify(prog==='claude'?ids.map(id=>id.endsWith('|local')?{id:id.slice(0,-6),enabled:true,scope:'local'}:{id,enabled:true,scope:'user'}):{installed:ids.map(pluginId=>({pluginId,installed:true}))}))" "$prog"
   exit 0
 fi
 if [[ $prog == codex && ${1-} == plugin && ${2-} == add && ${3-} == "${MOCK_FAIL_CODEX_ADD:-none}" ]]; then exit 11; fi
@@ -217,9 +221,13 @@ if [[ $prog == claude && ${1-} == plugin && ${2-} == list && -f $TEST_SANDBOX/cl
   exit 0
 fi
 if [[ ${1-} == plugin && ${2-} == list ]]; then
-  if [[ ${MOCK_RETIRED_PLUGINS:-false} == true ]]; then
+  if [[ ${MOCK_RETIRED_PLUGINS:-false} == true || ${MOCK_RETIRED_PLUGINS:-false} == local ]]; then
     if [[ $(basename "$0") == claude ]]; then
-      printf '[{"id":"context7@claude-plugins-official"},{"id":"playwright@claude-plugins-official"}]\n'
+      if [[ ${MOCK_RETIRED_PLUGINS} == local ]]; then
+        printf '[{"id":"context7@claude-plugins-official","scope":"local"},{"id":"playwright@claude-plugins-official","scope":"local"}]\n'
+      else
+        printf '[{"id":"context7@claude-plugins-official","scope":"user"},{"id":"playwright@claude-plugins-official"}]\n'
+      fi
     else
       printf '{"installed":[{"pluginId":"context7@claude-plugins-official","installed":true},{"pluginId":"playwright@claude-plugins-official","installed":true},{"pluginId":"claude-security@claude-plugins-official","installed":true}]}\n'
     fi
@@ -827,6 +835,30 @@ scenario_duplicate_warning_offers_remove_legacy() {
   pass 'the duplicate warning points at --remove-legacy'
 }
 
+scenario_full_leaves_local_scope_plugins_alone() {
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codegraph
+  write_full_runtime_mocks
+  MOCK_RETIRED_PLUGINS=local run_install --full --claude-only >"$TEST_SANDBOX/local.out" 2>&1 || fail 'a local-scope plugin must not abort --full'
+  if grep -Eq '^claude plugin uninstall' "$MOCK_LOG"; then fail 'a local-scope plugin was uninstalled'; fi
+  pass '--full does not touch local-scope copies of retired plugins'
+}
+
+scenario_remove_legacy_ignores_local_scope_copies() {
+  new_sandbox
+  write_recording_mock claude
+  seed_legacy claude 'superpowers@superpowers-marketplace|local' 'superpowers-marketplace'
+  run_install --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/local-warn.out" 2>&1
+  if grep -Fq 'load twice' "$TEST_SANDBOX/local-warn.out"; then fail 'a local-scope copy was reported as a duplicate'; fi
+  run_install --remove-legacy --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/local-rm.out" 2>&1
+  if grep -Eq '^claude plugin (uninstall|marketplace remove)' "$MOCK_LOG"; then fail 'a local-scope copy or its marketplace was removed'; fi
+  pass 'warning and --remove-legacy ignore local-scope Claude copies'
+}
+
+
+
+
 scenario_missing_node_fails_before_changes() {
   new_sandbox
   write_recording_mock claude
@@ -1128,6 +1160,8 @@ scenario_remove_legacy_keeps_marketplace_with_other_plugins
 scenario_remove_legacy_skips_a_host_whose_install_failed
 scenario_remove_legacy_dry_run_makes_no_changes
 scenario_duplicate_warning_offers_remove_legacy
+scenario_full_leaves_local_scope_plugins_alone
+scenario_remove_legacy_ignores_local_scope_copies
 scenario_missing_node_fails_before_changes
 scenario_full_runtime_failures_are_fatal
 scenario_full_runtime_rejects_shadowed_tools_and_foreign_mcp

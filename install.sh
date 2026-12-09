@@ -677,7 +677,8 @@ warn_old_marketplace_duplicates() {
 const fs = require('node:fs');
 const [file, host, setFile, legacy] = process.argv.slice(2);
 const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-const ids = host === 'claude' ? (Array.isArray(data) ? data : []).map((i) => i.id) :
+// Claude lists copies from every scope; only user-scope copies can be uninstalled here.
+const ids = host === 'claude' ? (Array.isArray(data) ? data : []).filter((i) => i.scope === undefined || i.scope === 'user').map((i) => i.id) :
   (data.installed ?? []).filter((i) => i.installed).map((i) => i.pluginId);
 const names = new Set(fs.readFileSync(setFile, 'utf8').split('\n').filter(Boolean).map((id) => id.split('@')[0]));
 const old = new Set(legacy.split(' '));
@@ -715,6 +716,10 @@ const data = JSON.parse(fs.readFileSync(file, 'utf8'));
 const ids = host === 'claude' ?
   (Array.isArray(data) ? data : []).filter((i) => i.enabled !== false).map((i) => i.id) :
   (data.installed ?? []).filter((i) => i.installed).map((i) => i.pluginId);
+// Claude lists copies from every scope; only user-scope copies can be uninstalled here.
+const removable = host === 'claude' ?
+  new Set((Array.isArray(data) ? data : []).filter((i) => i.scope === undefined || i.scope === 'user').map((i) => i.id)) :
+  new Set(ids);
 let want = fs.readFileSync(setFile, 'utf8').split('\n').filter(Boolean);
 if (host === 'codex') want = want.filter((id) => !id.startsWith('claude-security@'));
 const have = new Set(ids);
@@ -725,7 +730,7 @@ const old = new Set(legacy.split(' ').filter(Boolean));
 const swap = new Map(replaced.split(' ').filter(Boolean).map((pair) => pair.split(':')));
 for (const id of ids) {
   const [n, m] = id.split('@');
-  if (!old.has(m)) continue;
+  if (!old.has(m) || !removable.has(id)) continue;
   if (names.has(n)) console.log(`duplicate ${id}`);
   else if (swap.has(n) && names.has(swap.get(n))) console.log(`replaced ${id}`);
 }
@@ -873,15 +878,19 @@ retire_full_plugins() {
 const fs = require('node:fs');
 const [file, host, id] = process.argv.slice(2);
 const inventory = JSON.parse(fs.readFileSync(file, 'utf8'));
-const present = host === 'claude' ? inventory.some(item => item.id === id) :
+// Only a user-scope copy can be uninstalled here; local and project copies stay.
+const present = host === 'claude' ? inventory.some(item => item.id === id && (item.scope === undefined || item.scope === 'user')) :
   inventory.installed.some(item => item.pluginId === id && item.installed);
 console.log(present ? 'yes' : 'no');
 JS
     )
     if [[ $present == yes ]]; then
       say "Removing retired $plugin plugin from $host"
-      if [[ $host == claude ]]; then claude plugin uninstall "$plugin@$RETIRED_MARKETPLACE_NAME" >/dev/null
-      else codex plugin remove "$plugin@$RETIRED_MARKETPLACE_NAME" >/dev/null; fi
+      if [[ $host == claude ]]; then
+        claude plugin uninstall "$plugin@$RETIRED_MARKETPLACE_NAME" >/dev/null || warn "could not remove retired $plugin from Claude Code"
+      else
+        codex plugin remove "$plugin@$RETIRED_MARKETPLACE_NAME" >/dev/null || warn "could not remove retired $plugin from Codex"
+      fi
     fi
   done
 }
