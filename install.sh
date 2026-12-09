@@ -25,6 +25,7 @@ SKIP_CODEGRAPH=false
 SKIP_INSTRUCTIONS=false
 ENABLE_MULTI_AGENT=true
 DRY_RUN=false
+REMOVE_LEGACY=false
 SET_FAILURES=0
 SET_FAILED_IDS=''
 PLUGINS_OPTION=''
@@ -89,6 +90,7 @@ Options:
   --skip-codegraph     Do not install or configure CodeGraph
   --skip-instructions  Do not update global instruction files
   --no-multi-agent     Do not enable Codex multi-agent support
+  --remove-legacy      Remove copies of the set from older marketplaces, and the plugins it replaces
   --dry-run            Report intended actions without making changes
   --index PATH         Initialize or sync a repository after setup; repeatable
   -h, --help           Show this help
@@ -130,6 +132,9 @@ parse_args() {
         ;;
       --no-multi-agent)
         ENABLE_MULTI_AGENT=false
+        ;;
+      --remove-legacy)
+        REMOVE_LEGACY=true
         ;;
       --dry-run)
         DRY_RUN=true
@@ -192,6 +197,9 @@ describe_dry_run() {
     if [[ $FULL_INSTALL == true ]]; then
       say "Would install the full doyled-it plugin set (also $FULL_PLUGINS) and their dependencies for $targets"
     fi
+  fi
+  if [[ $REMOVE_LEGACY == true ]]; then
+    say "Would remove copies from older marketplaces and replaced plugins for $targets once the doyled-it set is verified"
   fi
   if [[ $INSTALL_CLAUDE == true ]]; then
     say 'Would turn on automatic marketplace updates for Claude Code'
@@ -681,7 +689,108 @@ JS
   fi
   if [[ -n $found ]]; then
     warn "$host also has copies of doyled-it plugins from other marketplaces, so they load twice: $found"
-    warn 'Remove them as described in docs/removal.md; this installer never deletes them.'
+    warn 'Rerun with --remove-legacy to remove them, or remove them as described in docs/removal.md.'
+  fi
+}
+
+# Remove copies of the verified set that older marketplaces also provide, plus plugins the set replaces.
+# Runs only after the host's doyled-it set is installed and verified, so no copy goes without its replacement.
+remove_legacy_copies() {
+  local host=$1
+  local set_file=$2
+  local inventory="$WORK_DIR/$host-legacy.json"
+  local plan
+  local kind
+  local id
+  local marketplace
+  local registered
+  if ! "$host" plugin list --json >"$inventory"; then
+    warn "Skipping legacy removal for $host: could not read its plugin list to verify the install"
+    return 0
+  fi
+  if ! plan=$(node - "$inventory" "$host" "$set_file" "$LEGACY_MARKETPLACE_NAMES" "$REPLACED_PLUGINS" <<'JS'
+const fs = require('node:fs');
+const [file, host, setFile, legacy, replaced] = process.argv.slice(2);
+const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+const ids = host === 'claude' ?
+  (Array.isArray(data) ? data : []).filter((i) => i.enabled !== false).map((i) => i.id) :
+  (data.installed ?? []).filter((i) => i.installed).map((i) => i.pluginId);
+let want = fs.readFileSync(setFile, 'utf8').split('\n').filter(Boolean);
+if (host === 'codex') want = want.filter((id) => !id.startsWith('claude-security@'));
+const have = new Set(ids);
+const missing = want.filter((id) => !have.has(id));
+if (missing.length > 0) { console.log(`missing ${missing.join(' ')}`); process.exit(0); }
+const names = new Set(want.map((id) => id.split('@')[0]));
+const old = new Set(legacy.split(' ').filter(Boolean));
+const swap = new Map(replaced.split(' ').filter(Boolean).map((pair) => pair.split(':')));
+for (const id of ids) {
+  const [n, m] = id.split('@');
+  if (!old.has(m)) continue;
+  if (names.has(n)) console.log(`duplicate ${id}`);
+  else if (swap.has(n) && names.has(swap.get(n))) console.log(`replaced ${id}`);
+}
+JS
+  ); then
+    warn "Skipping legacy removal for $host: could not read its plugin list to verify the install"
+    return 0
+  fi
+  if [[ $plan == missing* ]]; then
+    warn "Skipping legacy removal for $host: the doyled-it copies are not all installed (${plan#missing })"
+    return 0
+  fi
+  while read -r kind id; do
+    [[ -n $id ]] || continue
+    say "Removing $kind plugin $id from $host"
+    if [[ $host == claude ]]; then
+      claude plugin uninstall "$id" >/dev/null || warn "could not remove $id from Claude Code"
+    else
+      codex plugin remove "$id" >/dev/null || warn "could not remove $id from Codex"
+    fi
+  done <<<"$plan"
+
+  # A marketplace goes only when it is registered and no installed plugin still comes from it.
+  if ! "$host" plugin list --json >"$inventory"; then
+    warn "Skipping legacy marketplace removal for $host: could not read its plugin list"
+    return 0
+  fi
+  "$host" plugin marketplace list --json >"$WORK_DIR/$host-legacy-marketplaces.json" || {
+    warn "Skipping legacy marketplace removal for $host: could not read its marketplace list"
+    return 0
+  }
+  for marketplace in $LEGACY_REMOVABLE_MARKETPLACES; do
+    registered=$(node - "$inventory" "$WORK_DIR/$host-legacy-marketplaces.json" "$host" "$marketplace" <<'JS' || true
+const fs = require('node:fs');
+const [plugins, marketplaces, host, name] = process.argv.slice(2);
+const p = JSON.parse(fs.readFileSync(plugins, 'utf8'));
+const m = JSON.parse(fs.readFileSync(marketplaces, 'utf8'));
+const ids = host === 'claude' ? (Array.isArray(p) ? p : []).map((i) => i.id) :
+  (p.installed ?? []).filter((i) => i.installed).map((i) => i.pluginId);
+const names = (host === 'claude' ? (Array.isArray(m) ? m : []) : (m.marketplaces ?? [])).map((i) => i.name);
+const inUse = ids.some((id) => id.split('@')[1] === name);
+console.log(names.includes(name) && !inUse ? 'remove' : 'keep');
+JS
+    )
+    [[ $registered == remove ]] || continue
+    say "Removing the emptied $marketplace marketplace from $host"
+    if [[ $host == claude ]]; then
+      claude plugin marketplace remove "$marketplace" >/dev/null || warn "could not remove the $marketplace marketplace from Claude Code"
+    else
+      codex plugin marketplace remove "$marketplace" >/dev/null || warn "could not remove the $marketplace marketplace from Codex"
+    fi
+  done
+}
+
+# Warn about older copies, or remove them when asked and the host's set is whole.
+handle_old_marketplace_copies() {
+  local host=$1
+  local set_file=$2
+  local healthy=$3
+  if [[ $REMOVE_LEGACY != true ]]; then
+    warn_old_marketplace_duplicates "$host" "$set_file"
+  elif [[ $healthy == true ]]; then
+    remove_legacy_copies "$host" "$set_file"
+  else
+    warn "Skipping legacy removal for $host: a plugin install failed or the set could not be resolved"
   fi
 }
 
@@ -689,6 +798,7 @@ install_claude_core() {
   local set_file="$WORK_DIR/claude-set.txt"
   local plugin
   local resolved=true
+  local failures_before=$SET_FAILURES
   if ! command -v claude >/dev/null 2>&1; then
     warn 'Claude Code CLI not found; skipped Claude plugin installation'
     return
@@ -705,7 +815,13 @@ install_claude_core() {
   done
   if [[ $resolved == true ]]; then
     verify_claude_set "$set_file"
-    warn_old_marketplace_duplicates claude "$set_file"
+    if ((SET_FAILURES == failures_before)); then
+      handle_old_marketplace_copies claude "$set_file" true
+    else
+      handle_old_marketplace_copies claude "$set_file" false
+    fi
+  elif [[ $REMOVE_LEGACY == true ]]; then
+    handle_old_marketplace_copies claude "$set_file" false
   fi
   enable_claude_autoupdate
 }
@@ -713,6 +829,7 @@ install_claude_core() {
 install_codex_core() {
   local set_file="$WORK_DIR/codex-set.txt"
   local id
+  local failures_before=$SET_FAILURES
   if ! command -v codex >/dev/null 2>&1; then
     warn 'Codex CLI not found; skipped Codex plugin installation'
     return
@@ -733,7 +850,11 @@ install_codex_core() {
       record_set_failure "$id"
     fi
   done <"$set_file"
-  warn_old_marketplace_duplicates codex "$set_file"
+  if ((SET_FAILURES == failures_before)); then
+    handle_old_marketplace_copies codex "$set_file" true
+  else
+    handle_old_marketplace_copies codex "$set_file" false
+  fi
   if [[ $ENABLE_MULTI_AGENT == true ]]; then
     codex features enable multi_agent >/dev/null
   fi

@@ -46,7 +46,9 @@ codex plugin remove PLUGIN@MARKETPLACE
 
 Every selector ends in `@doyled-it-skills`. Print the exact set with `node scripts/plugin-set.cjs` from the marketplace checkout, or list what is installed with `claude plugin list` and `codex plugin list`. On Claude Code, `claude plugin uninstall` of a root leaves its dependencies in place until `claude plugin prune`.
 
-Copies from earlier setups use other marketplace names, for example `superpowers@superpowers-marketplace` and `PLUGIN@claude-plugins-official`. They install separately from the doyled-it copies, so the installer warns about them and you remove them with the commands above.
+Copies from earlier setups use other marketplace names, for example `superpowers@superpowers-marketplace` and `PLUGIN@claude-plugins-official`. They install separately from the doyled-it copies, so the installer warns about them. Rerun it with `--remove-legacy` to remove them, or use the commands above.
+
+`--remove-legacy` acts per agent, and only after that agent's doyled-it set is installed and verified. It removes each duplicate copy from `superpowers-marketplace`, `claude-plugins-official` and `earthtojake`, and the old `frontend-design` and `skill-creator` plugins when `interface-craft` and `skill-craft` are installed. It leaves every other plugin from those marketplaces alone, removes `superpowers-marketplace` and `earthtojake` only when nothing installed still comes from them, and never removes `claude-plugins-official`. A failed removal is a warning.
 
 Full setup already retires the old `context7` and `playwright` official plugins from selected agents, plus `claude-security` from Codex. Removing the current setup does not reinstall those retired plugins.
 

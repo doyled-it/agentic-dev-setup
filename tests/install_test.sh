@@ -99,6 +99,23 @@ new_sandbox() {
   chmod +x "$TEST_BIN/node"
 }
 
+# Seed an agent's inventory of other-marketplace plugins and registered marketplaces.
+seed_legacy() {
+  local host=$1
+  local plugins=$2
+  local marketplaces=$3
+  printf '%s\n' "$plugins" | tr ' ' '\n' >"$TEST_SANDBOX/legacy-$host"
+  printf '%s\n' "$marketplaces" | tr ' ' '\n' >"$TEST_SANDBOX/legacy-mp-$host"
+}
+
+legacy_plugins_left() {
+  cat "$TEST_SANDBOX/legacy-$1"
+}
+
+legacy_marketplaces_left() {
+  cat "$TEST_SANDBOX/legacy-mp-$1"
+}
+
 closure_ids() {
   "$REAL_NODE" "$MOCK_ROOT/scripts/plugin-set.cjs" "$@"
 }
@@ -133,6 +150,23 @@ JS
   fi
   exit 0
 fi
+if [[ ${1-} == plugin && ${2-} == marketplace && ${3-} == list && -f $TEST_SANDBOX/legacy-mp-$prog ]]; then
+  ours=no
+  [[ ! -f $TEST_SANDBOX/mp-$prog ]] || ours=yes
+  "$REAL_NODE" - "$prog" "$ours" "$TEST_SANDBOX/legacy-mp-$prog" "$repo" "$MOCK_ROOT" <<'JS'
+const fs = require('node:fs');
+const [prog, ours, file, repo, root] = process.argv.slice(2);
+const entries = [];
+if (ours === 'yes') {
+  entries.push(prog === 'claude' ?
+    { name: 'doyled-it-skills', source: 'github', repo, installLocation: root } :
+    { name: 'doyled-it-skills', root, marketplaceSource: { sourceType: 'git', source: `https://github.com/${repo}.git` } });
+}
+for (const name of fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)) entries.push({ name });
+console.log(JSON.stringify(prog === 'claude' ? entries : { marketplaces: entries }));
+JS
+  exit 0
+fi
 if [[ ${1-} == plugin && ${2-} == marketplace && ${3-} == list ]]; then
   if [[ -f $TEST_SANDBOX/mp-$prog || ${MOCK_MP_PRESENT:-false} == true ]]; then
     if [[ $prog == claude ]]; then
@@ -143,6 +177,21 @@ if [[ ${1-} == plugin && ${2-} == marketplace && ${3-} == list ]]; then
   else
     if [[ $prog == claude ]]; then printf '[]\n'; else printf '{"marketplaces":[]}\n'; fi
   fi
+  exit 0
+fi
+if [[ ${1-} == plugin && ( ${2-} == uninstall || ${2-} == remove ) && -f $TEST_SANDBOX/legacy-$prog ]]; then
+  grep -vxF -- "${3-}" "$TEST_SANDBOX/legacy-$prog" >"$TEST_SANDBOX/legacy-$prog.tmp" || true
+  mv "$TEST_SANDBOX/legacy-$prog.tmp" "$TEST_SANDBOX/legacy-$prog"
+  exit 0
+fi
+if [[ ${1-} == plugin && ${2-} == marketplace && ${3-} == remove && -f $TEST_SANDBOX/legacy-mp-$prog ]]; then
+  grep -vxF -- "${4-}" "$TEST_SANDBOX/legacy-mp-$prog" >"$TEST_SANDBOX/legacy-mp-$prog.tmp" || true
+  mv "$TEST_SANDBOX/legacy-mp-$prog.tmp" "$TEST_SANDBOX/legacy-mp-$prog"
+  exit 0
+fi
+if [[ $prog == codex && ${1-} == plugin && ${2-} == add && ${3-} != "${MOCK_FAIL_CODEX_ADD:-none}" ]]; then printf '%s\n' "${3-}" >>"$TEST_SANDBOX/codex-installed"; fi
+if [[ ${1-} == plugin && ${2-} == list && -f $TEST_SANDBOX/legacy-$prog && ${MOCK_BAD_LIST:-} == '' ]]; then
+  { sort -u "$TEST_SANDBOX/$prog-installed" 2>/dev/null || true; cat "$TEST_SANDBOX/legacy-$prog"; } | "$REAL_NODE" -e "const ids=require('fs').readFileSync(0,'utf8').split('\n').filter(Boolean);const prog=process.argv[1];console.log(JSON.stringify(prog==='claude'?ids.map(id=>({id,enabled:true})):{installed:ids.map(pluginId=>({pluginId,installed:true}))}))" "$prog"
   exit 0
 fi
 if [[ $prog == codex && ${1-} == plugin && ${2-} == add && ${3-} == "${MOCK_FAIL_CODEX_ADD:-none}" ]]; then exit 11; fi
@@ -709,6 +758,75 @@ scenario_old_marketplace_duplicates_warn_and_are_not_removed() {
   pass 'old-marketplace duplicates are reported and left alone'
 }
 
+scenario_remove_legacy_removes_duplicates_and_replaced_plugins() {
+  local roots='development-loop,roadmap,skill-craft,printable-parts'
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codex
+  seed_legacy claude 'superpowers@superpowers-marketplace text-to-cad@earthtojake frontend-design@claude-plugins-official skill-creator@claude-plugins-official vercel@claude-plugins-official swift-lsp@claude-plugins-official' 'superpowers-marketplace earthtojake claude-plugins-official'
+  seed_legacy codex 'superpowers@superpowers-marketplace text-to-cad@earthtojake frontend-design@claude-plugins-official skill-creator@claude-plugins-official supabase@claude-plugins-official' 'superpowers-marketplace earthtojake claude-plugins-official'
+  run_install --remove-legacy --plugins "$roots" --skip-codegraph --skip-instructions >"$TEST_SANDBOX/legacy.out" 2>&1
+  for id in superpowers@superpowers-marketplace text-to-cad@earthtojake frontend-design@claude-plugins-official skill-creator@claude-plugins-official; do
+    assert_log_contains "claude plugin uninstall $id"
+    assert_log_contains "codex plugin remove $id"
+    assert_file_contains "$TEST_SANDBOX/legacy.out" "$id"
+  done
+  assert_log_contains 'claude plugin marketplace remove superpowers-marketplace'
+  assert_log_contains 'claude plugin marketplace remove earthtojake'
+  assert_log_contains 'codex plugin marketplace remove superpowers-marketplace'
+  assert_log_contains 'codex plugin marketplace remove earthtojake'
+  if grep -Eq 'marketplace remove claude-plugins-official' "$MOCK_LOG"; then fail 'the official marketplace must never be removed'; fi
+  if grep -Eq 'plugin (uninstall|remove) (vercel|supabase|swift-lsp)@' "$MOCK_LOG"; then fail 'unrelated official plugins must stay'; fi
+  [[ $(legacy_plugins_left claude | sort | tr '\n' ' ') == 'swift-lsp@claude-plugins-official vercel@claude-plugins-official ' ]] || fail 'Claude kept the wrong plugins'
+  [[ $(legacy_marketplaces_left codex) == claude-plugins-official ]] || fail 'Codex kept the wrong marketplaces'
+  pass '--remove-legacy removes duplicate and replaced copies and emptied marketplaces'
+}
+
+scenario_remove_legacy_keeps_marketplace_with_other_plugins() {
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codex
+  seed_legacy claude 'superpowers@superpowers-marketplace episodic-memory@superpowers-marketplace text-to-cad@earthtojake' 'superpowers-marketplace earthtojake'
+  run_install --remove-legacy --claude-only --plugins development-loop,printable-parts --skip-codegraph --skip-instructions >"$TEST_SANDBOX/keep.out" 2>&1
+  assert_log_contains 'claude plugin uninstall superpowers@superpowers-marketplace'
+  assert_log_contains 'claude plugin marketplace remove earthtojake'
+  if grep -Eq 'uninstall episodic-memory@' "$MOCK_LOG"; then fail 'a non-duplicate legacy plugin was removed'; fi
+  if grep -Eq 'marketplace remove superpowers-marketplace' "$MOCK_LOG"; then fail 'a marketplace with an installed plugin was removed'; fi
+  pass '--remove-legacy keeps a marketplace that still has another plugin installed'
+}
+
+scenario_remove_legacy_skips_a_host_whose_install_failed() {
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codex
+  seed_legacy claude 'superpowers@superpowers-marketplace' 'superpowers-marketplace'
+  seed_legacy codex 'superpowers@superpowers-marketplace' 'superpowers-marketplace'
+  if MOCK_FAIL_CODEX_ADD=development-loop@doyled-it-skills run_install --remove-legacy --skip-codegraph --skip-instructions >"$TEST_SANDBOX/skip.out" 2>&1; then fail 'a failing Codex install must fail the run'; fi
+  assert_log_contains 'claude plugin uninstall superpowers@superpowers-marketplace'
+  if grep -Eq '^codex plugin (remove|marketplace remove)' "$MOCK_LOG"; then fail 'Codex removed legacy copies after a failed install'; fi
+  assert_file_contains "$TEST_SANDBOX/skip.out" 'Skipping legacy removal for codex'
+  pass '--remove-legacy skips a host whose install failed and still cleans the other'
+}
+
+scenario_remove_legacy_dry_run_makes_no_changes() {
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codex
+  run_install --remove-legacy --dry-run >"$TEST_SANDBOX/legacy-dry.out"
+  [[ ! -s $MOCK_LOG ]] || fail 'dry-run with --remove-legacy invoked an external command'
+  assert_file_contains "$TEST_SANDBOX/legacy-dry.out" 'Would remove copies from older marketplaces and replaced plugins'
+  pass '--remove-legacy dry-run reports the removal without running it'
+}
+
+scenario_duplicate_warning_offers_remove_legacy() {
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codex
+  MOCK_DUPES=true run_install --skip-codegraph --skip-instructions >"$TEST_SANDBOX/offer.out" 2>&1
+  assert_file_contains "$TEST_SANDBOX/offer.out" '--remove-legacy'
+  pass 'the duplicate warning points at --remove-legacy'
+}
+
 scenario_missing_node_fails_before_changes() {
   new_sandbox
   write_recording_mock claude
@@ -1005,6 +1123,11 @@ scenario_unreadable_plugin_list_only_warns
 scenario_dangling_settings_symlink_is_refused_and_kept
 scenario_claude_install_and_marketplace_failures_name_the_target
 scenario_missing_claude_plugin_is_reported
+scenario_remove_legacy_removes_duplicates_and_replaced_plugins
+scenario_remove_legacy_keeps_marketplace_with_other_plugins
+scenario_remove_legacy_skips_a_host_whose_install_failed
+scenario_remove_legacy_dry_run_makes_no_changes
+scenario_duplicate_warning_offers_remove_legacy
 scenario_missing_node_fails_before_changes
 scenario_full_runtime_failures_are_fatal
 scenario_full_runtime_rejects_shadowed_tools_and_foreign_mcp

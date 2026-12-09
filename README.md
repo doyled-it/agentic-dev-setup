@@ -49,10 +49,11 @@ For programs spanning several issues, workers, or sessions, the instructions rou
 | `--skip-codegraph` | Leave the CodeGraph CLI and agent registration alone. |
 | `--skip-instructions` | Leave global instruction files alone. |
 | `--no-multi-agent` | Do not enable the Codex multi-agent feature. |
+| `--remove-legacy` | After each agent's doyled-it set is installed and verified, remove copies of those plugins from `superpowers-marketplace`, `claude-plugins-official` and `earthtojake`, plus the old `frontend-design` and `skill-creator` that `interface-craft` and `skill-craft` replace. Other plugins from those marketplaces stay. Emptied `superpowers-marketplace` and `earthtojake` entries are removed; `claude-plugins-official` never is. An agent whose install failed is skipped. |
 | `--dry-run` | Print intended actions without changing the system. |
 | `--index PATH` | Initialize or sync one repository after setup. Repeat for more paths. |
 
-Claude Code resolves plugin dependencies itself. Codex ignores them, so the installer expands the set with the marketplace's `scripts/plugin-set.cjs` and adds each plugin, counting any failure and continuing. It turns on `autoUpdate` for the marketplace in Claude Code after every add or update, because re-adding a marketplace drops it. Codex has no such setting, so it refreshes when you rerun the installer. Claude Security is skipped on Codex. If an earlier setup left copies from `superpowers-marketplace` or `claude-plugins-official`, the installer warns that they load twice and leaves removal to you ([removal](docs/removal.md)).
+Claude Code resolves plugin dependencies itself. Codex ignores them, so the installer expands the set with the marketplace's `scripts/plugin-set.cjs` and adds each plugin, counting any failure and continuing. It turns on `autoUpdate` for the marketplace in Claude Code after every add or update, because re-adding a marketplace drops it. Codex has no such setting, so it refreshes when you rerun the installer. Claude Security is skipped on Codex. If an earlier setup left copies from `superpowers-marketplace` or `claude-plugins-official`, the installer warns that they load twice. Rerun with `--remove-legacy` to remove them, or remove them yourself ([removal](docs/removal.md)).
 
 Examples:
 
