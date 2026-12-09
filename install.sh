@@ -680,7 +680,9 @@ const data = JSON.parse(fs.readFileSync(file, 'utf8'));
 // Claude lists copies from every scope; only user-scope copies can be uninstalled here.
 const ids = host === 'claude' ? (Array.isArray(data) ? data : []).filter((i) => i.scope === undefined || i.scope === 'user').map((i) => i.id) :
   (data.installed ?? []).filter((i) => i.installed).map((i) => i.pluginId);
-const names = new Set(fs.readFileSync(setFile, 'utf8').split('\n').filter(Boolean).map((id) => id.split('@')[0]));
+let want = fs.readFileSync(setFile, 'utf8').split('\n').filter(Boolean);
+if (host === 'codex') want = want.filter((id) => !id.startsWith('claude-security@'));
+const names = new Set(want.map((id) => id.split('@')[0]));
 const old = new Set(legacy.split(' '));
 console.log(ids.filter((id) => { const [n, m] = id.split('@'); return names.has(n) && old.has(m); }).join(' '));
 JS

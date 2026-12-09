@@ -856,6 +856,14 @@ scenario_remove_legacy_ignores_local_scope_copies() {
   pass 'warning and --remove-legacy ignore local-scope Claude copies'
 }
 
+scenario_codex_does_not_warn_about_claude_security() {
+  new_sandbox
+  write_recording_mock codex
+  seed_legacy codex 'claude-security@claude-plugins-official' 'claude-plugins-official'
+  run_install --codex-only --plugins workspace-skills --skip-codegraph --skip-instructions >"$TEST_SANDBOX/sec.out" 2>&1
+  if grep -Fq 'load twice' "$TEST_SANDBOX/sec.out"; then fail 'Codex warned about claude-security, which --remove-legacy keeps'; fi
+  pass 'Codex does not warn about claude-security'
+}
 
 
 
@@ -1162,6 +1170,7 @@ scenario_remove_legacy_dry_run_makes_no_changes
 scenario_duplicate_warning_offers_remove_legacy
 scenario_full_leaves_local_scope_plugins_alone
 scenario_remove_legacy_ignores_local_scope_copies
+scenario_codex_does_not_warn_about_claude_security
 scenario_missing_node_fails_before_changes
 scenario_full_runtime_failures_are_fatal
 scenario_full_runtime_rejects_shadowed_tools_and_foreign_mcp
