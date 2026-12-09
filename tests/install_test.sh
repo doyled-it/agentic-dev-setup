@@ -865,7 +865,27 @@ scenario_codex_does_not_warn_about_claude_security() {
   pass 'Codex does not warn about claude-security'
 }
 
+scenario_remove_legacy_skips_when_the_fresh_list_lacks_a_set_id() {
+  new_sandbox
+  write_recording_mock codex
+  seed_legacy codex 'superpowers@superpowers-marketplace' 'superpowers-marketplace'
+  MOCK_UNRECORDED_CODEX_ADD=development-loop@doyled-it-skills run_install --remove-legacy --codex-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/lack.out" 2>&1
+  if grep -Eq '^codex plugin (remove|marketplace remove)' "$MOCK_LOG"; then fail 'removed legacy copies although a doyled-it copy was missing'; fi
+  assert_file_contains "$TEST_SANDBOX/lack.out" 'Skipping legacy removal for codex: the doyled-it copies are not all installed'
+  pass '--remove-legacy skips a host whose fresh plugin list lacks a set id'
+}
 
+scenario_remove_legacy_keeps_codex_marketplace_with_other_plugins() {
+  new_sandbox
+  write_recording_mock codex
+  seed_legacy codex 'superpowers@superpowers-marketplace episodic-memory@superpowers-marketplace text-to-cad@earthtojake' 'superpowers-marketplace earthtojake'
+  run_install --remove-legacy --codex-only --plugins development-loop,printable-parts --skip-codegraph --skip-instructions >"$TEST_SANDBOX/ckeep.out" 2>&1
+  assert_log_contains 'codex plugin remove superpowers@superpowers-marketplace'
+  assert_log_contains 'codex plugin marketplace remove earthtojake'
+  if grep -Eq 'remove episodic-memory@' "$MOCK_LOG"; then fail 'a non-duplicate legacy plugin was removed'; fi
+  if grep -Eq 'marketplace remove superpowers-marketplace' "$MOCK_LOG"; then fail 'a marketplace with an installed plugin was removed'; fi
+  pass '--remove-legacy keeps a Codex marketplace that still has another plugin installed'
+}
 
 scenario_missing_node_fails_before_changes() {
   new_sandbox
@@ -1171,6 +1191,8 @@ scenario_duplicate_warning_offers_remove_legacy
 scenario_full_leaves_local_scope_plugins_alone
 scenario_remove_legacy_ignores_local_scope_copies
 scenario_codex_does_not_warn_about_claude_security
+scenario_remove_legacy_skips_when_the_fresh_list_lacks_a_set_id
+scenario_remove_legacy_keeps_codex_marketplace_with_other_plugins
 scenario_missing_node_fails_before_changes
 scenario_full_runtime_failures_are_fatal
 scenario_full_runtime_rejects_shadowed_tools_and_foreign_mcp
