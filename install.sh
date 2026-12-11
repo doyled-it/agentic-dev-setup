@@ -508,6 +508,96 @@ claude_marketplace() {
   esac
 }
 
+codex_upgrade_marketplace() {
+  local name=$1
+  local before=''
+  local after=''
+  local rewrite
+  rewrite=$(rewrite_legacy_codex_source "$name") || die "could not re-source the $name marketplace in Codex"
+  if [[ $rewrite == rewritten ]]; then
+    say "Moved the $name Codex marketplace from the old claude-skills source to $WORKFLOW_MARKETPLACE"
+    before=$(codex_installed_versions "$name") || before='unreadable'
+  fi
+  codex plugin marketplace upgrade "$name" >/dev/null || die "could not upgrade the $name marketplace in Codex"
+  if [[ $rewrite == rewritten && $before != unreadable ]]; then
+    after=$(codex_installed_versions "$name") || after='unreadable'
+    if [[ $after != "$before" ]]; then
+      warn "installed Codex plugin ids or versions changed after re-sourcing $name"
+      record_set_failure "$name-resource-check"
+    fi
+  fi
+}
+
+# Print the installed plugin ids with their versions as the filtered Codex list reports them, one per line.
+codex_installed_versions() {
+  local name=$1
+  local output="$WORK_DIR/codex-versions.json"
+  run_with_timeout "$output" codex plugin list --json -m "$name" || return 1
+  node - "$output" <<'JS'
+const fs = require('node:fs');
+const data = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const rows = (data.installed ?? []).filter((item) => item.installed)
+  .map((item) => `${item.pluginId} ${item.version ?? item.installedVersion ?? ''}`);
+console.log(rows.sort().join('\n'));
+JS
+}
+
+# A Codex home added before the repository rename keeps the old claude-skills.git source. Rewrite only that
+# value in config.toml, in place, after a backup and a check that nothing else changed. Prints rewritten or none.
+rewrite_legacy_codex_source() {
+  local name=$1
+  local config="${CODEX_HOME:-$HOME/.codex}/config.toml"
+  local backup_dir
+  [[ -f $config ]] || { printf 'none\n'; return 0; }
+  backup_dir="$CONFIG_ROOT/codex-config-backups/$(date -u '+%Y%m%dT%H%M%SZ')-$$"
+  node - "$config" "$name" "$backup_dir" \
+    "https://github.com/$WORKFLOW_MARKETPLACE_ALIASES.git" "https://github.com/$WORKFLOW_MARKETPLACE.git" <<'JS'
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const [file, name, backupDir, legacy, current] = process.argv.slice(2);
+const fail = (message) => { process.stderr.write(`${message}\n`); process.exit(1); };
+const original = fs.readFileSync(file, 'latin1');
+const lines = original.split(/(?<=\n)/);
+const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const header = new RegExp(`^\\s*\\[\\s*marketplaces\\s*\\.\\s*(?:"${escape(name)}"|\\x27${escape(name)}\\x27|${escape(name)})\\s*\\]\\s*(?:#.*)?$`);
+const source = new RegExp(`^(\\s*source\\s*=\\s*)(["\\x27])${escape(legacy)}\\2(\\s*(?:#.*)?)$`);
+let inTable = false;
+let changed = -1;
+lines.forEach((line, index) => {
+  const body = line.replace(/\r?\n$/, '');
+  const eol = line.slice(body.length);
+  if (/^\s*\[/.test(body)) inTable = header.test(body);
+  else if (inTable && changed < 0 && source.test(body)) {
+    lines[index] = body.replace(source, `$1$2${current}$2$3`) + eol;
+    changed = index;
+  }
+});
+if (changed < 0) { console.log('none'); process.exit(0); }
+const rewritten = lines.join('');
+const before = original.split(/(?<=\n)/);
+const after = rewritten.split(/(?<=\n)/);
+if (before.length !== after.length || before.some((line, i) => i !== changed && line !== after[i])) {
+  fail('refusing to rewrite config.toml: more than one line would change');
+}
+const temp = `${file}.agentic-dev-setup.${process.pid}.tmp`;
+const parse = (target) => spawnSync('python3', ['-c', 'import sys\ntry:\n import tomllib\nexcept ImportError:\n sys.exit(3)\ntomllib.load(open(sys.argv[1], "rb"))', target]);
+try {
+  fs.writeFileSync(temp, rewritten, { encoding: 'latin1', mode: fs.statSync(file).mode & 0o777 });
+  const check = parse(temp);
+  if (check.status !== 0 && check.status !== 3 && check.status !== null) fail('the rewritten config.toml does not parse; left unchanged');
+  fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+  fs.copyFileSync(file, path.join(backupDir, 'config.toml'));
+  fs.chmodSync(path.join(backupDir, 'config.toml'), 0o600);
+  fs.renameSync(temp, file);
+} finally {
+  fs.rmSync(temp, { force: true });
+}
+process.stderr.write(`backup: ${backupDir}\n`);
+console.log('rewritten');
+JS
+}
+
 codex_marketplace() {
   local source=$1
   local name=$2
@@ -521,7 +611,7 @@ codex_marketplace() {
       codex plugin marketplace add "$source" --ref main >/dev/null || die "could not add the $name marketplace to Codex"
       ;;
     match)
-      codex plugin marketplace upgrade "$name" >/dev/null || die "could not upgrade the $name marketplace in Codex"
+      codex_upgrade_marketplace "$name"
       ;;
     mismatch)
       warn "Codex marketplace $name does not match expected source $source"

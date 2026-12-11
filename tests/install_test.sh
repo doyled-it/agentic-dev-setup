@@ -1098,6 +1098,31 @@ scenario_codex_verification_does_not_hang() {
   pass 'a stalled Codex plugin list is cut off with a message naming the call'
 }
 
+scenario_codex_legacy_marketplace_source_is_rewritten() {
+  local config
+  local legacy='https://github.com/doyled-it/claude-skills.git'
+  local current='https://github.com/doyled-it/doyled-it-skills.git'
+  new_sandbox
+  config="$TEST_HOME/.codex/config.toml"
+  write_recording_mock claude
+  write_codex_wrapper_mock
+  mkdir -p "$TEST_HOME/.codex"
+  printf '%s\n' 'notify = ["notify-user"]' '' '[marketplaces.other]' "source = \"$legacy\"" '' '[marketplaces.doyled-it-skills]' 'last_updated = "2026-01-01T00:00:00Z"' "source = \"$legacy\"" 'ref = "main"' '' '[plugins."roadmap@doyled-it-skills"]' 'enabled = true' >"$config"
+  cp "$config" "$TEST_SANDBOX/config.legacy"
+  MOCK_MP_PRESENT=true MOCK_MP_REPO=doyled-it/claude-skills run_install --codex-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/legacy.out" 2>&1 || { cat "$TEST_SANDBOX/legacy.out" >&2; fail 'installer must succeed with a legacy Codex source'; }
+  sed "/^\[marketplaces.doyled-it-skills\]/,/^\$/ s|$legacy|$current|" "$TEST_SANDBOX/config.legacy" >"$TEST_SANDBOX/config.expected"
+  cmp -s "$config" "$TEST_SANDBOX/config.expected" || { diff "$TEST_SANDBOX/config.expected" "$config" >&2; fail 'only the doyled-it-skills source value may change'; }
+  grep -Fq "$current" "$TEST_SANDBOX/config.at-upgrade" || fail 'the marketplace upgrade ran before the source was rewritten'
+  assert_log_contains 'codex plugin marketplace upgrade doyled-it-skills'
+  assert_log_contains 'codex plugin add roadmap@doyled-it-skills'
+  if grep -Eq 'codex plugin marketplace (remove|add)' "$MOCK_LOG"; then fail 'the marketplace must not be removed and re-added'; fi
+  [[ $(find "$TEST_HOME/.config/agentic-dev-setup/codex-config-backups" -name config.toml | wc -l | tr -d ' ') -eq 1 ]] || fail 'config.toml was not backed up once'
+  cmp -s "$(find "$TEST_HOME/.config/agentic-dev-setup/codex-config-backups" -name config.toml)" "$TEST_SANDBOX/config.legacy" || fail 'the backup is not the original config.toml'
+  MOCK_MP_PRESENT=true run_install --codex-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/legacy-again.out" 2>&1 || fail 'a second run must succeed'
+  [[ $(find "$TEST_HOME/.config/agentic-dev-setup/codex-config-backups" -name config.toml | wc -l | tr -d ' ') -eq 1 ]] || fail 'a current source must not be backed up again'
+  pass 'a legacy Codex marketplace source is rewritten in place, backed up, and upgraded'
+}
+
 scenario_core_install_is_native_reversible_and_idempotent
 scenario_missing_codex_warns_and_continues
 scenario_missing_codegraph_installs_known_good_package
@@ -1129,5 +1154,6 @@ scenario_marketplace_and_plugin_failures_are_not_masked
 scenario_failed_claude_install_is_counted_once
 scenario_claude_installs_the_whole_set_and_updates_old_installs
 scenario_codex_verification_does_not_hang
+scenario_codex_legacy_marketplace_source_is_rewritten
 
 printf '\nAll installer tests passed\n'
