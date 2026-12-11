@@ -49,7 +49,7 @@ For programs spanning several issues, workers, or sessions, the instructions rou
 | `--skip-codegraph` | Leave the CodeGraph CLI and agent registration alone. |
 | `--skip-instructions` | Leave global instruction files alone. |
 | `--no-multi-agent` | Do not enable the Codex multi-agent feature. |
-| `--remove-legacy` | After each agent's doyled-it set is installed and verified, remove copies of those plugins from `superpowers-marketplace`, `claude-plugins-official` and `earthtojake`, plus the old `frontend-design` and `skill-creator` that `interface-craft` and `skill-craft` replace. Other plugins from those marketplaces stay. Emptied `superpowers-marketplace` and `earthtojake` entries are removed; `claude-plugins-official` never is. An agent whose install failed is skipped. |
+| `--remove-legacy` | After each agent's doyled-it set is installed and verified, remove copies of those plugins from `superpowers-marketplace`, `claude-plugins-official` and `earthtojake`, plus the old `frontend-design` and `skill-creator` that `interface-craft` and `skill-craft` replace. Other plugins from those marketplaces stay. `superpowers-marketplace` and `earthtojake` entries are removed only when this run removed a plugin from them and nothing else installed comes from them; `claude-plugins-official` never is. An agent whose install failed is skipped. |
 | `--dry-run` | Print intended actions without changing the system. |
 | `--index PATH` | Initialize or sync one repository after setup. Repeat for more paths. |
 

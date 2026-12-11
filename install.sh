@@ -199,7 +199,7 @@ describe_dry_run() {
     fi
   fi
   if [[ $REMOVE_LEGACY == true ]]; then
-    say "Would remove copies from older marketplaces and replaced plugins for $targets once the doyled-it set is verified"
+    say "Would remove copies from older marketplaces and replaced plugins for $targets, only if each host's doyled-it set installs and verifies whole"
   fi
   if [[ $INSTALL_CLAUDE == true ]]; then
     say 'Would turn on automatic marketplace updates for Claude Code'
@@ -925,7 +925,8 @@ remove_legacy_copies() {
   local id
   local marketplace
   local registered
-  if ! "$host" plugin list --json >"$inventory"; then
+  local touched=' '
+  if ! run_with_timeout "$inventory" "$host" plugin list --json; then
     warn "Skipping legacy removal for $host: could not read its plugin list to verify the install"
     return 0
   fi
@@ -933,13 +934,12 @@ remove_legacy_copies() {
 const fs = require('node:fs');
 const [file, host, setFile, legacy, replaced] = process.argv.slice(2);
 const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+// Claude lists copies from every scope; only user-scope copies count and can be uninstalled here.
+const claudeItems = (Array.isArray(data) ? data : []).filter((i) => i.scope === undefined || i.scope === 'user');
 const ids = host === 'claude' ?
-  (Array.isArray(data) ? data : []).filter((i) => i.enabled !== false).map((i) => i.id) :
+  claudeItems.filter((i) => i.enabled !== false).map((i) => i.id) :
   (data.installed ?? []).filter((i) => i.installed).map((i) => i.pluginId);
-// Claude lists copies from every scope; only user-scope copies can be uninstalled here.
-const removable = host === 'claude' ?
-  new Set((Array.isArray(data) ? data : []).filter((i) => i.scope === undefined || i.scope === 'user').map((i) => i.id)) :
-  new Set(ids);
+const removable = host === 'claude' ? new Set(claudeItems.map((i) => i.id)) : new Set(ids);
 let want = fs.readFileSync(setFile, 'utf8').split('\n').filter(Boolean);
 if (host === 'codex') want = want.filter((id) => !id.startsWith('claude-security@'));
 const have = new Set(ids);
@@ -967,22 +967,24 @@ JS
     [[ -n $id ]] || continue
     say "Removing $kind plugin $id from $host"
     if [[ $host == claude ]]; then
-      claude plugin uninstall "$id" >/dev/null || warn "could not remove $id from Claude Code"
+      if claude plugin uninstall "$id" >/dev/null; then touched="$touched${id#*@} "; else warn "could not remove $id from Claude Code"; fi
     else
-      codex plugin remove "$id" >/dev/null || warn "could not remove $id from Codex"
+      if codex plugin remove "$id" >/dev/null; then touched="$touched${id#*@} "; else warn "could not remove $id from Codex"; fi
     fi
   done <<<"$plan"
 
-  # A marketplace goes only when it is registered and no installed plugin still comes from it.
-  if ! "$host" plugin list --json >"$inventory"; then
+  # A marketplace goes only when this run removed a plugin from it, it is registered, and nothing installed
+  # still comes from it. A marketplace the user registered with nothing installed stays.
+  if ! run_with_timeout "$inventory" "$host" plugin list --json; then
     warn "Skipping legacy marketplace removal for $host: could not read its plugin list"
     return 0
   fi
-  "$host" plugin marketplace list --json >"$WORK_DIR/$host-legacy-marketplaces.json" || {
+  if ! run_with_timeout "$WORK_DIR/$host-legacy-marketplaces.json" "$host" plugin marketplace list --json; then
     warn "Skipping legacy marketplace removal for $host: could not read its marketplace list"
     return 0
-  }
+  fi
   for marketplace in $LEGACY_REMOVABLE_MARKETPLACES; do
+    [[ $touched == *" $marketplace "* ]] || continue
     registered=$(node - "$inventory" "$WORK_DIR/$host-legacy-marketplaces.json" "$host" "$marketplace" <<'JS' || true
 const fs = require('node:fs');
 const [plugins, marketplaces, host, name] = process.argv.slice(2);
