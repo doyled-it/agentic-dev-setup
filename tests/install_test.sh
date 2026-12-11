@@ -988,6 +988,14 @@ scenario_marketplace_and_plugin_failures_are_not_masked() {
   pass 'marketplace and plugin failures preserve their real failure semantics'
 }
 
+scenario_failed_claude_install_is_counted_once() {
+  new_sandbox
+  write_recording_mock claude
+  if MOCK_FAIL_CLAUDE_INSTALL=skill-craft@doyled-it-skills run_install --claude-only --plugins skill-craft --skip-codegraph --skip-instructions >"$TEST_SANDBOX/once.out" 2>&1; then fail 'a failing Claude plugin install must fail the run'; fi
+  assert_file_contains "$TEST_SANDBOX/once.out" '1 plugin installation(s) failed: skill-craft@doyled-it-skills'
+  pass 'a failed Claude install is counted and listed once'
+}
+
 scenario_core_install_is_native_reversible_and_idempotent
 scenario_missing_codex_warns_and_continues
 scenario_missing_codegraph_installs_known_good_package
@@ -1016,5 +1024,6 @@ scenario_explicit_index_initializes_then_syncs_path_with_spaces
 scenario_help_is_available
 scenario_codegraph_instruction_side_effects_are_reversible
 scenario_marketplace_and_plugin_failures_are_not_masked
+scenario_failed_claude_install_is_counted_once
 
 printf '\nAll installer tests passed\n'

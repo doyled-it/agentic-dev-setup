@@ -579,14 +579,16 @@ verify_claude_set() {
     warn 'could not read the Claude Code plugin list to verify the install'
     return 0
   fi
-  if ! missing=$(node - "$inventory" "$expected" <<'JS'
+  if ! missing=$(node - "$inventory" "$expected" "$SET_FAILED_IDS" <<'JS'
 const fs = require('node:fs');
-const [file, expected] = process.argv.slice(2);
+const [file, expected, failed] = process.argv.slice(2);
+// Ids whose install already failed are counted once, where they failed.
+const skip = new Set(failed.split(' ').filter(Boolean));
 const installed = JSON.parse(fs.readFileSync(file, 'utf8'));
 if (!Array.isArray(installed)) throw new Error('unexpected plugin list shape');
 const have = new Set(installed.filter((item) => item.enabled !== false).map((item) => item.id));
 const want = fs.readFileSync(expected, 'utf8').split('\n').filter(Boolean);
-console.log(want.filter((id) => !have.has(id)).join(' '));
+console.log(want.filter((id) => !skip.has(id) && !have.has(id)).join(' '));
 JS
   ); then
     warn 'could not read the Claude Code plugin list to verify the install'
