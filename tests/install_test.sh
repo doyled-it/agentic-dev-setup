@@ -117,6 +117,7 @@ for arg in "$@"; do
 done
 printf '\n' >>"$MOCK_LOG"
 prog=$(basename "$0")
+if [[ ${MOCK_HANG_LIST:-} == "$prog" && ${1-} == plugin && ${2-} == list ]]; then exec sleep 20; fi
 repo=${MOCK_MP_REPO:-doyled-it/doyled-it-skills}
 if [[ ${1-} == plugin && ${2-} == marketplace && ${3-} == add ]]; then
   : >"$TEST_SANDBOX/mp-$prog"
@@ -658,6 +659,7 @@ scenario_unreadable_plugin_list_only_warns() {
       fail "an unreadable plugin list ($mode) must not fail the install"
     fi
     assert_file_contains "$TEST_SANDBOX/list-$mode.out" 'could not read the Claude Code plugin list'
+    assert_file_contains "$TEST_SANDBOX/list-$mode.out" 'updates of installed plugins are skipped'
     assert_file_contains "$TEST_SANDBOX/list-$mode.out" 'could not read the claude plugin list'
     assert_file_contains "$TEST_SANDBOX/list-$mode.out" 'could not read the codex plugin list'
     assert_log_contains 'codex plugin add roadmap@doyled-it-skills'
@@ -1000,7 +1002,7 @@ write_stateful_claude_mock() {
 state="$TEST_SANDBOX/claude-state.tsv"
 touch "$state"
 market_version() {
-  "$REAL_NODE" -e "const m=JSON.parse(require('fs').readFileSync(process.argv[1]+'/.claude-plugin/marketplace.json','utf8'));const p=m.plugins.find((x)=>x.name===process.argv[2]);console.log((p&&p.version)||'1.0.0')" "$MOCK_ROOT" "$1"
+  "$REAL_NODE" -e "const fs=require('fs');const m=JSON.parse(fs.readFileSync(process.argv[1]+'/.claude-plugin/marketplace.json','utf8'));const p=m.plugins.find((x)=>x.name===process.argv[2]);let v=p&&p.version;if(p&&typeof p.source==='string'){try{v=JSON.parse(fs.readFileSync(process.argv[1]+'/'+p.source+'/.claude-plugin/plugin.json','utf8')).version||v}catch{}}console.log(v||'1.0.0')" "$MOCK_ROOT" "$1"
 }
 if [[ ${1-} == plugin && ${2-} == list ]]; then
   printf 'claude %s\n' "$*" >>"$MOCK_LOG"
@@ -1020,6 +1022,7 @@ if [[ ${1-} == plugin && ${2-} == install ]]; then
 fi
 if [[ ${1-} == plugin && ${2-} == update ]]; then
   printf 'claude %s\n' "$*" >>"$MOCK_LOG"
+  [[ ${MOCK_UPDATE_NOOP:-false} != true ]] || exit 0
   id=$3
   grep -v "^$id	" "$state" >"$state.new" || true
   printf '%s\t%s\n' "$id" "$(market_version "${id%@*}")" >>"$state.new"
@@ -1071,15 +1074,24 @@ write_codex_wrapper_mock() {
 if [[ ${1-} == plugin && ${2-} == list ]]; then
   if [[ " $* " == *' -m '* ]]; then
     printf 'codex %s\n' "$*" >>"$MOCK_LOG"
-    printf '{"installed":[{"pluginId":"roadmap@doyled-it-skills","installed":true,"version":"1.2.0"}]}\n'
+    version=1.2.0
+    [[ ${MOCK_CODEX_DRIFT:-false} != true || ! -f $TEST_SANDBOX/upgraded ]] || version=1.3.0
+    printf '{"installed":[{"pluginId":"roadmap@doyled-it-skills","installed":true,"version":"%s"}]}\n' "$version"
     exit 0
   fi
   if [[ ${MOCK_CODEX_HANG:-false} == true ]]; then
     printf 'codex %s\n' "$*" >>"$MOCK_LOG"
     exec sleep 20
   fi
+  if [[ ${MOCK_CODEX_HANG:-false} == trap ]]; then
+    printf 'codex %s\n' "$*" >>"$MOCK_LOG"
+    trap '' TERM
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do sleep 1; done
+    exit 0
+  fi
 fi
 if [[ ${1-} == plugin && ${2-} == marketplace && ${3-} == upgrade ]]; then
+  : >"$TEST_SANDBOX/upgraded"
   cp "$HOME/.codex/config.toml" "$TEST_SANDBOX/config.at-upgrade" 2>/dev/null || true
 fi
 exec "$TEST_SANDBOX/basebin/codex" "$@"
@@ -1123,6 +1135,163 @@ scenario_codex_legacy_marketplace_source_is_rewritten() {
   pass 'a legacy Codex marketplace source is rewritten in place, backed up, and upgraded'
 }
 
+write_python_mock() {
+  # Python 3.11 reports True for the version probe; parse checks log the file and exit with MOCK_TOML_STATUS.
+  cat >"$TEST_BIN/python3" <<'MOCK'
+#!/usr/bin/env bash
+if [[ $* == *version_info* ]]; then printf '%s\n' "${MOCK_PY_311:-True}"; exit 0; fi
+printf 'python3 toml-check %s\n' "${@: -1}" >>"$MOCK_LOG"
+exit "${MOCK_TOML_STATUS:-0}"
+MOCK
+  chmod +x "$TEST_BIN/python3"
+}
+
+LEGACY_URL='https://github.com/doyled-it/claude-skills.git'
+CURRENT_URL='https://github.com/doyled-it/doyled-it-skills.git'
+
+seed_legacy_codex_config() {
+  mkdir -p "$TEST_HOME/.codex"
+  printf '%s\n' '[marketplaces.doyled-it-skills]' "source = \"${1:-$LEGACY_URL}\"" 'ref = "main"' >"$TEST_HOME/.codex/config.toml"
+}
+
+run_legacy_codex_install() {
+  MOCK_MP_PRESENT=true MOCK_MP_REPO=doyled-it/claude-skills run_install --codex-only --skip-codegraph --skip-instructions
+}
+
+scenario_codex_source_rewrite_is_parse_validated() {
+  new_sandbox
+  write_recording_mock claude
+  write_codex_wrapper_mock
+  write_python_mock
+  seed_legacy_codex_config
+  run_legacy_codex_install >"$TEST_SANDBOX/ok.out" 2>&1 || fail 'rewrite with a Python 3.11 validator must succeed'
+  assert_log_contains 'python3 toml-check '
+  assert_log_contains '/.codex/config.toml.agentic-dev-setup.'
+  grep -Fq "$CURRENT_URL" "$TEST_HOME/.codex/config.toml" || fail 'source was not rewritten'
+
+  new_sandbox
+  write_recording_mock claude
+  write_codex_wrapper_mock
+  write_python_mock
+  seed_legacy_codex_config
+  cp "$TEST_HOME/.codex/config.toml" "$TEST_SANDBOX/config.before"
+  if MOCK_TOML_STATUS=1 run_legacy_codex_install >"$TEST_SANDBOX/bad.out" 2>&1; then fail 'a rewrite that does not parse must fail'; fi
+  assert_file_contains "$TEST_SANDBOX/bad.out" 'does not parse'
+  cmp -s "$TEST_HOME/.codex/config.toml" "$TEST_SANDBOX/config.before" || fail 'config.toml changed after a failed validation'
+  [[ -z $(find "$TEST_HOME/.codex" -name '*.tmp') ]] || fail 'a temp file was left behind after a failed validation'
+  [[ ! -e $TEST_HOME/.config/agentic-dev-setup/codex-config-backups ]] || fail 'a backup was made before validation passed'
+
+  new_sandbox
+  write_recording_mock claude
+  write_codex_wrapper_mock
+  write_python_mock
+  seed_legacy_codex_config
+  MOCK_PY_311=False run_legacy_codex_install >"$TEST_SANDBOX/skip.out" 2>&1 || fail 'a missing TOML validator must not fail the rewrite'
+  assert_file_contains "$TEST_SANDBOX/skip.out" 'TOML validation skipped'
+  grep -Fq "$CURRENT_URL" "$TEST_HOME/.codex/config.toml" || fail 'source was not rewritten without a validator'
+  pass 'the Codex source rewrite is parse-validated, leaves no temp file on failure, and says when validation is skipped'
+}
+
+scenario_codex_source_rewrite_keeps_a_symlinked_config() {
+  new_sandbox
+  write_recording_mock claude
+  write_codex_wrapper_mock
+  mkdir -p "$TEST_HOME/.codex" "$TEST_SANDBOX/dotfiles"
+  printf '%s\n' '[marketplaces.doyled-it-skills]' "source = \"$LEGACY_URL\"" >"$TEST_SANDBOX/dotfiles/config.toml"
+  ln -s "$TEST_SANDBOX/dotfiles/config.toml" "$TEST_HOME/.codex/config.toml"
+  run_legacy_codex_install >"$TEST_SANDBOX/link.out" 2>&1 || { cat "$TEST_SANDBOX/link.out" >&2; fail 'a symlinked config.toml must be handled'; }
+  [[ -L $TEST_HOME/.codex/config.toml ]] || fail 'the config.toml symlink was replaced by a file'
+  grep -Fq "$CURRENT_URL" "$TEST_SANDBOX/dotfiles/config.toml" || fail 'the symlink target was not rewritten'
+  [[ -z $(find "$TEST_SANDBOX/dotfiles" "$TEST_HOME/.codex" -name '*.tmp') ]] || fail 'a temp file was left behind'
+  pass 'a symlinked Codex config.toml keeps its link and the target is rewritten'
+}
+
+scenario_codex_other_legacy_source_forms_are_left_as_is() {
+  new_sandbox
+  write_recording_mock claude
+  write_codex_wrapper_mock
+  seed_legacy_codex_config 'doyled-it/claude-skills'
+  cp "$TEST_HOME/.codex/config.toml" "$TEST_SANDBOX/config.before"
+  run_legacy_codex_install >"$TEST_SANDBOX/other.out" 2>&1 || fail 'an unrecognized legacy form must not fail the install'
+  cmp -s "$TEST_HOME/.codex/config.toml" "$TEST_SANDBOX/config.before" || fail 'an unrecognized source form was rewritten'
+  assert_file_contains "$TEST_SANDBOX/other.out" 'source as is'
+  pass 'a legacy source in another form is reported and left as is'
+}
+
+scenario_codex_resource_drift_fails_with_a_readable_label() {
+  new_sandbox
+  write_recording_mock claude
+  write_codex_wrapper_mock
+  seed_legacy_codex_config
+  if MOCK_CODEX_DRIFT=true run_legacy_codex_install >"$TEST_SANDBOX/drift.out" 2>&1; then fail 'changed plugin versions after re-sourcing must fail the run'; fi
+  assert_file_contains "$TEST_SANDBOX/drift.out" 'codex marketplace re-source check'
+  if grep -Fq 'resource-check' "$TEST_SANDBOX/drift.out"; then fail 'a fake plugin id leaked into the final message'; fi
+  pass 'a version change after re-sourcing fails with a readable label'
+}
+
+scenario_stalled_calls_are_killed_even_when_they_ignore_terminate() {
+  local started=$SECONDS
+  new_sandbox
+  write_recording_mock claude
+  write_codex_wrapper_mock
+  MOCK_CODEX_HANG=trap AGENTIC_CLI_TIMEOUT=1 run_install --skip-codegraph --skip-instructions >"$TEST_SANDBOX/trap.out" 2>&1 || fail 'a stalled plugin list must not fail the install'
+  assert_file_contains "$TEST_SANDBOX/trap.out" 'timed out after 1s: codex plugin list --json'
+  (( SECONDS - started < 10 )) || fail 'a call that ignores TERM was not killed'
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codex
+  if AGENTIC_CLI_TIMEOUT=abc run_install --skip-codegraph --skip-instructions >"$TEST_SANDBOX/badtimeout.out" 2>&1; then fail 'a non-numeric AGENTIC_CLI_TIMEOUT must be refused'; fi
+  assert_file_contains "$TEST_SANDBOX/badtimeout.out" 'AGENTIC_CLI_TIMEOUT must be a positive whole number of seconds'
+  pass 'stalled calls are killed after TERM is ignored and the timeout value is validated'
+}
+
+scenario_stalled_claude_and_retire_lists_fail_fast() {
+  local started=$SECONDS
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codex
+  write_recording_mock codegraph
+  write_full_runtime_mocks
+  if MOCK_HANG_LIST=claude AGENTIC_CLI_TIMEOUT=2 run_install --full --claude-only >"$TEST_SANDBOX/retire.out" 2>&1; then fail 'a stalled list while retiring plugins must fail'; fi
+  assert_file_contains "$TEST_SANDBOX/retire.out" 'timed out after 2s: claude plugin list --json'
+  assert_file_contains "$TEST_SANDBOX/retire.out" 'retired plugins'
+  (( SECONDS - started < 15 )) || fail 'the retire path did not fail fast'
+  started=$SECONDS
+  new_sandbox
+  write_recording_mock claude
+  MOCK_HANG_LIST=claude AGENTIC_CLI_TIMEOUT=2 run_install --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/claude-hang.out" 2>&1 || fail 'a stalled Claude list outside --full only warns'
+  assert_file_contains "$TEST_SANDBOX/claude-hang.out" 'timed out after 2s: claude plugin list --json'
+  (( SECONDS - started < 15 )) || fail 'stalled Claude plugin lists were not all cut off'
+  pass 'a stalled Claude plugin list is cut off in the retire path and in verification'
+}
+
+scenario_claude_prefers_the_plugin_manifest_version() {
+  local root
+  new_sandbox
+  root="$TEST_SANDBOX/market"
+  cp -R "$ROOT/tests/fixtures/doyled-it-marketplace" "$root"
+  mkdir -p "$root/plugins/roadmap/.claude-plugin"
+  printf '{"name":"roadmap","version":"1.4.0"}\n' >"$root/plugins/roadmap/.claude-plugin/plugin.json"
+  MOCK_ROOT=$root
+  export MOCK_ROOT
+  write_stateful_claude_mock
+  printf '%s\t%s\n' roadmap@doyled-it-skills 1.2.0 >"$TEST_SANDBOX/claude-state.tsv"
+  run_install --claude-only --plugins roadmap --skip-codegraph --skip-instructions >"$TEST_SANDBOX/manifest.out" 2>&1 || { cat "$TEST_SANDBOX/manifest.out" >&2; fail 'the plugin manifest version must win over the marketplace entry'; }
+  grep -Fq 'roadmap@doyled-it-skills	1.4.0' "$TEST_SANDBOX/claude-state.tsv" || fail 'roadmap was not updated to the manifest version'
+  pass 'the plugin manifest version is preferred over the marketplace entry'
+}
+
+scenario_every_stale_claude_plugin_is_reported_once() {
+  new_sandbox
+  write_stateful_claude_mock
+  printf '%s\t%s\n' development-loop@doyled-it-skills 1.6.0 roadmap@doyled-it-skills 1.2.0 nonfiction-superpowers@doyled-it-skills 1.0.0 >"$TEST_SANDBOX/claude-state.tsv"
+  if MOCK_UPDATE_NOOP=true run_install --claude-only --plugins development-loop,roadmap,nonfiction-superpowers --skip-codegraph --skip-instructions >"$TEST_SANDBOX/stale.out" 2>&1; then fail 'plugins stuck on old versions must fail the run'; fi
+  assert_file_contains "$TEST_SANDBOX/stale.out" '3 plugin installation(s) failed'
+  [[ $(grep -o 'roadmap@doyled-it-skills' "$TEST_SANDBOX/stale.out" | wc -l | tr -d ' ') -ge 1 ]] || fail 'roadmap missing from the failure message'
+  [[ $(grep '^error:' "$TEST_SANDBOX/stale.out" | grep -o 'nonfiction-superpowers@doyled-it-skills' | wc -l | tr -d ' ') -eq 1 ]] || fail 'a stale id is not listed exactly once in the final message'
+  pass 'every stale Claude plugin is counted and listed once'
+}
+
 scenario_core_install_is_native_reversible_and_idempotent
 scenario_missing_codex_warns_and_continues
 scenario_missing_codegraph_installs_known_good_package
@@ -1155,5 +1324,13 @@ scenario_failed_claude_install_is_counted_once
 scenario_claude_installs_the_whole_set_and_updates_old_installs
 scenario_codex_verification_does_not_hang
 scenario_codex_legacy_marketplace_source_is_rewritten
+scenario_codex_source_rewrite_is_parse_validated
+scenario_codex_source_rewrite_keeps_a_symlinked_config
+scenario_codex_other_legacy_source_forms_are_left_as_is
+scenario_codex_resource_drift_fails_with_a_readable_label
+scenario_stalled_calls_are_killed_even_when_they_ignore_terminate
+scenario_stalled_claude_and_retire_lists_fail_fast
+scenario_claude_prefers_the_plugin_manifest_version
+scenario_every_stale_claude_plugin_is_reported_once
 
 printf '\nAll installer tests passed\n'

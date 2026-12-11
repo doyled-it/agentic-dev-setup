@@ -514,16 +514,22 @@ codex_upgrade_marketplace() {
   local after=''
   local rewrite
   rewrite=$(rewrite_legacy_codex_source "$name") || die "could not re-source the $name marketplace in Codex"
-  if [[ $rewrite == rewritten ]]; then
-    say "Moved the $name Codex marketplace from the old claude-skills source to $WORKFLOW_MARKETPLACE"
-    before=$(codex_installed_versions "$name") || before='unreadable'
-  fi
+  case "$rewrite" in
+    rewritten)
+      say "Moved the $name Codex marketplace from the old claude-skills source to $WORKFLOW_MARKETPLACE"
+      before=$(codex_installed_versions "$name") || before='unreadable'
+      ;;
+    other:*)
+      say "Left the $name Codex marketplace source as is (${rewrite#other:}); only the exact legacy URL is rewritten"
+      ;;
+  esac
   codex plugin marketplace upgrade "$name" >/dev/null || die "could not upgrade the $name marketplace in Codex"
   if [[ $rewrite == rewritten && $before != unreadable ]]; then
     after=$(codex_installed_versions "$name") || after='unreadable'
     if [[ $after != "$before" ]]; then
       warn "installed Codex plugin ids or versions changed after re-sourcing $name"
-      record_set_failure "$name-resource-check"
+      SET_FAILURES=$((SET_FAILURES + 1))
+      SET_FAILED_IDS="$SET_FAILED_IDS (codex marketplace re-source check)"
     fi
   fi
 }
@@ -542,59 +548,110 @@ console.log(rows.sort().join('\n'));
 JS
 }
 
+# Print a Python 3.11 or newer interpreter (it has tomllib), or nothing when there is none.
+find_toml_python() {
+  local candidate
+  if command -v uv >/dev/null 2>&1; then
+    candidate=$(uv python find --no-project --no-python-downloads '>=3.11' 2>/dev/null) || candidate=''
+    if [[ -n $candidate && -x $candidate ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  fi
+  if command -v python3 >/dev/null 2>&1 &&
+    [[ $(python3 -c 'import sys; print(sys.version_info >= (3, 11))' 2>/dev/null) == True ]]; then
+    command -v python3
+  fi
+  return 0
+}
+
 # A Codex home added before the repository rename keeps the old claude-skills.git source. Rewrite only that
-# value in config.toml, in place, after a backup and a check that nothing else changed. Prints rewritten or none.
+# value in config.toml, in place, after a backup and a check that nothing else changed. Prints rewritten, none,
+# or other:VALUE for a legacy source in a form that is not rewritten.
 rewrite_legacy_codex_source() {
   local name=$1
   local config="${CODEX_HOME:-$HOME/.codex}/config.toml"
   local backup_dir
-  [[ -f $config ]] || { printf 'none\n'; return 0; }
+  local alias
+  local python
+  local legacy=()
+  [[ -e $config ]] || { printf 'none\n'; return 0; }
+  for alias in $WORKFLOW_MARKETPLACE_ALIASES; do
+    legacy+=("https://github.com/$alias.git")
+  done
+  python=$(find_toml_python)
   backup_dir="$CONFIG_ROOT/codex-config-backups/$(date -u '+%Y%m%dT%H%M%SZ')-$$"
-  node - "$config" "$name" "$backup_dir" \
-    "https://github.com/$WORKFLOW_MARKETPLACE_ALIASES.git" "https://github.com/$WORKFLOW_MARKETPLACE.git" <<'JS'
+  node - "$config" "$name" "$backup_dir" "https://github.com/$WORKFLOW_MARKETPLACE.git" "$python" "$WORKFLOW_MARKETPLACE_ALIASES" "${legacy[@]}" <<'JS'
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const [file, name, backupDir, legacy, current] = process.argv.slice(2);
-const fail = (message) => { process.stderr.write(`${message}\n`); process.exit(1); };
-const original = fs.readFileSync(file, 'latin1');
-const lines = original.split(/(?<=\n)/);
+const [configPath, name, backupDir, current, python, aliases, ...legacy] = process.argv.slice(2);
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const header = new RegExp(`^\\s*\\[\\s*marketplaces\\s*\\.\\s*(?:"${escape(name)}"|\\x27${escape(name)}\\x27|${escape(name)})\\s*\\]\\s*(?:#.*)?$`);
-const source = new RegExp(`^(\\s*source\\s*=\\s*)(["\\x27])${escape(legacy)}\\2(\\s*(?:#.*)?)$`);
-let inTable = false;
-let changed = -1;
-lines.forEach((line, index) => {
-  const body = line.replace(/\r?\n$/, '');
-  const eol = line.slice(body.length);
-  if (/^\s*\[/.test(body)) inTable = header.test(body);
-  else if (inTable && changed < 0 && source.test(body)) {
-    lines[index] = body.replace(source, `$1$2${current}$2$3`) + eol;
-    changed = index;
+const alternatives = (urls) => urls.map(escape).join('|');
+const checker = 'import sys, tomllib\ntomllib.load(open(sys.argv[1], "rb"))';
+let temp = null;
+const run = () => {
+  const file = fs.realpathSync(configPath);
+  const original = fs.readFileSync(file, 'latin1');
+  const lines = original.split(/(?<=\n)/);
+  const header = new RegExp(`^\\s*\\[\\s*marketplaces\\s*\\.\\s*(?:"${escape(name)}"|\x27${escape(name)}\x27|${escape(name)})\\s*\\]\\s*(?:#.*)?$`);
+  const legacySource = new RegExp(`^(\\s*source\\s*=\\s*)(["\x27])(?:${alternatives(legacy)})\\2(\\s*(?:#.*)?)$`);
+  const anySource = /^\s*source\s*=\s*(["\x27])(.*?)\1/;
+  let inTable = false;
+  let changed = -1;
+  let other = '';
+  lines.forEach((line, index) => {
+    const body = line.replace(/\r?\n$/, '');
+    const eol = line.slice(body.length);
+    if (/^\s*\[/.test(body)) {
+      inTable = header.test(body);
+    } else if (inTable && changed < 0 && legacySource.test(body)) {
+      lines[index] = body.replace(legacySource, `$1$2${current}$2$3`) + eol;
+      changed = index;
+    } else if (inTable && !other) {
+      const value = anySource.exec(body)?.[2];
+      if (value && value !== current && aliases.split(' ').some((alias) => value.includes(alias.split('/').pop()))) other = value;
+    }
+  });
+  if (changed < 0) {
+    console.log(other ? `other:${other}` : 'none');
+    return;
   }
-});
-if (changed < 0) { console.log('none'); process.exit(0); }
-const rewritten = lines.join('');
-const before = original.split(/(?<=\n)/);
-const after = rewritten.split(/(?<=\n)/);
-if (before.length !== after.length || before.some((line, i) => i !== changed && line !== after[i])) {
-  fail('refusing to rewrite config.toml: more than one line would change');
-}
-const temp = `${file}.agentic-dev-setup.${process.pid}.tmp`;
-const parse = (target) => spawnSync('python3', ['-c', 'import sys\ntry:\n import tomllib\nexcept ImportError:\n sys.exit(3)\ntomllib.load(open(sys.argv[1], "rb"))', target]);
-try {
+  const rewritten = lines.join('');
+  const before = original.split(/(?<=\n)/);
+  const after = rewritten.split(/(?<=\n)/);
+  const expected = new RegExp(`^\\s*source\\s*=\\s*(["\x27])${escape(current)}\\1\\s*(?:#.*)?$`);
+  if (before.length !== after.length || before.some((line, i) => i !== changed && line !== after[i])) {
+    throw new Error('refusing to rewrite config.toml: more than one line would change');
+  }
+  if (!expected.test(after[changed].replace(/\r?\n$/, ''))) {
+    throw new Error('refusing to rewrite config.toml: the changed line is not the new source');
+  }
+  temp = `${file}.agentic-dev-setup.${process.pid}.tmp`;
   fs.writeFileSync(temp, rewritten, { encoding: 'latin1', mode: fs.statSync(file).mode & 0o777 });
-  const check = parse(temp);
-  if (check.status !== 0 && check.status !== 3 && check.status !== null) fail('the rewritten config.toml does not parse; left unchanged');
+  if (python) {
+    if (spawnSync(python, ['-c', checker, temp]).status !== 0) {
+      throw new Error('the rewritten config.toml does not parse; it was left unchanged');
+    }
+  } else {
+    process.stderr.write('warning: TOML validation skipped: no Python 3.11 or newer was found\n');
+  }
   fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
   fs.copyFileSync(file, path.join(backupDir, 'config.toml'));
   fs.chmodSync(path.join(backupDir, 'config.toml'), 0o600);
   fs.renameSync(temp, file);
+  temp = null;
+  process.stderr.write(`backup: ${backupDir}\n`);
+  console.log('rewritten');
+};
+try {
+  run();
+} catch (error) {
+  process.stderr.write(`${error.message}\n`);
+  process.exitCode = 1;
 } finally {
-  fs.rmSync(temp, { force: true });
+  if (temp) fs.rmSync(temp, { force: true });
 }
-process.stderr.write(`backup: ${backupDir}\n`);
-console.log('rewritten');
 JS
 }
 
@@ -667,12 +724,15 @@ verify_claude_set() {
   local result
   local missing
   local stale
+  local detail
+  local id
   local root
-  if ! claude plugin list --json >"$inventory"; then
+  if ! run_with_timeout "$inventory" claude plugin list --json; then
     warn 'could not read the Claude Code plugin list to verify the install'
     return 0
   fi
   root=$(marketplace_root claude) || root=''
+  [[ -n $root ]] || warn 'could not find the marketplace checkout; the plugin version check is skipped'
   if ! result=$(node - "$inventory" "$expected" "$SET_FAILED_IDS" "$root" <<'JS'
 const fs = require('node:fs');
 const path = require('node:path');
@@ -684,21 +744,25 @@ if (!Array.isArray(installed)) throw new Error('unexpected plugin list shape');
 const have = new Set(installed.filter((item) => item.enabled !== false).map((item) => item.id));
 const want = fs.readFileSync(expected, 'utf8').split('\n').filter(Boolean);
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
-// The version the marketplace offers: its own entry, else the manifest of the plugin. Upstream plugins have neither.
+// The version the marketplace offers: the manifest of the plugin wins, as in Claude Code, then the marketplace
+// entry. Upstream plugins have neither.
 const offered = new Map();
 const market = root ? readJson(path.join(root, '.claude-plugin', 'marketplace.json')) : null;
+if (root && !market) process.stderr.write('warning: marketplace.json could not be read; the plugin version check is skipped\n');
 for (const plugin of market?.plugins ?? []) {
-  let version = plugin.version;
-  if (!version && typeof plugin.source === 'string') {
+  let version;
+  if (typeof plugin.source === 'string') {
     version = readJson(path.join(root, plugin.source, '.claude-plugin', 'plugin.json'))?.version;
   }
+  version ??= plugin.version;
   if (version) offered.set(`${plugin.name}@${market.name}`, version);
 }
 const versions = new Map(installed.map((item) => [item.id, item.version]));
 const stale = want.filter((id) => !skip.has(id) && have.has(id) && offered.has(id) && versions.get(id) &&
-  versions.get(id) !== offered.get(id)).map((id) => `${id} (${versions.get(id)}, want ${offered.get(id)})`);
+  versions.get(id) !== offered.get(id));
 console.log(want.filter((id) => !skip.has(id) && !have.has(id)).join(' '));
-console.log(stale.join(', '));
+console.log(stale.join(' '));
+console.log(stale.map((id) => `${id} (${versions.get(id)}, want ${offered.get(id)})`).join(', '));
 JS
   ); then
     warn 'could not read the Claude Code plugin list to verify the install'
@@ -706,15 +770,14 @@ JS
   fi
   missing=$(printf '%s\n' "$result" | sed -n 1p)
   stale=$(printf '%s\n' "$result" | sed -n 2p)
+  detail=$(printf '%s\n' "$result" | sed -n 3p)
   if [[ -n $missing ]]; then
     warn "Claude Code is missing or has disabled: $missing"
-    SET_FAILURES=$((SET_FAILURES + 1))
-    SET_FAILED_IDS="$SET_FAILED_IDS $missing"
+    for id in $missing; do record_set_failure "$id"; done
   fi
   if [[ -n $stale ]]; then
-    warn "Claude Code has plugins that are not at the marketplace version: $stale"
-    SET_FAILURES=$((SET_FAILURES + 1))
-    SET_FAILED_IDS="$SET_FAILED_IDS ${stale%% *}"
+    warn "Claude Code has plugins that are not at the marketplace version: $detail"
+    for id in $stale; do record_set_failure "$id"; done
   fi
 }
 
@@ -776,19 +839,27 @@ JS
 }
 
 # Run a command with its stdout in a file, giving up after AGENTIC_CLI_TIMEOUT seconds (default 60).
-# A stalled plugin manager call must not hang the installer; the message names the call.
+# A stalled plugin manager call must not hang the installer; the message names the call. The command runs
+# in its own process group so that TERM, then KILL after two seconds, reaches everything it started.
 run_with_timeout() {
   local output=$1
   local limit=${AGENTIC_CLI_TIMEOUT:-60}
   local ticks=0
+  local grace=0
   local pid
   shift
+  set -m
   "$@" >"$output" &
   pid=$!
+  set +m
   while kill -0 "$pid" 2>/dev/null; do
     if ((ticks >= limit * 5)); then
-      pkill -P "$pid" 2>/dev/null || true
-      kill "$pid" 2>/dev/null || true
+      kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+      while kill -0 "$pid" 2>/dev/null && ((grace < 10)); do
+        sleep 0.2
+        grace=$((grace + 1))
+      done
+      kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
       wait "$pid" 2>/dev/null || true
       warn "timed out after ${limit}s: $*"
       return 124
@@ -797,6 +868,10 @@ run_with_timeout() {
     ticks=$((ticks + 1))
   done
   wait "$pid"
+}
+
+validate_cli_timeout() {
+  [[ ${AGENTIC_CLI_TIMEOUT:-60} =~ ^[1-9][0-9]*$ ]] || die 'AGENTIC_CLI_TIMEOUT must be a positive whole number of seconds'
 }
 
 warn_old_marketplace_duplicates() {
@@ -831,8 +906,11 @@ JS
 # Print the ids Claude Code has installed, one per line; nothing when the list cannot be read.
 claude_installed_ids() {
   local inventory="$WORK_DIR/claude-preinstalled.json"
-  claude plugin list --json >"$inventory" 2>/dev/null || return 0
-  node - "$inventory" <<'JS' 2>/dev/null || true
+  if ! run_with_timeout "$inventory" claude plugin list --json; then
+    warn 'could not read the Claude Code plugin list before installing; updates of installed plugins are skipped'
+    return 0
+  fi
+  node - "$inventory" <<'JS' 2>/dev/null || warn 'could not read the Claude Code plugin list before installing; updates of installed plugins are skipped'
 const fs = require('node:fs');
 const items = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 if (Array.isArray(items)) console.log(items.map((item) => item.id).join('\n'));
@@ -995,6 +1073,7 @@ if [[ $DRY_RUN == true ]]; then
   describe_dry_run
   exit 0
 fi
+validate_cli_timeout
 validate_explicit_targets
 command -v node >/dev/null 2>&1 || die 'Node.js is required to resolve the doyled-it plugin set'
 if [[ $FULL_INSTALL == true ]]; then
