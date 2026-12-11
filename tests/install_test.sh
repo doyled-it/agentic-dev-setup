@@ -374,7 +374,7 @@ scenario_core_install_is_native_reversible_and_idempotent() {
   if grep -Eq 'superpowers-marketplace|claude-plugins-official|obra/superpowers' "$MOCK_LOG"; then fail 'installer touched a second marketplace'; fi
   assert_log_contains 'claude plugin install development-loop@doyled-it-skills -y'
   assert_log_contains 'claude plugin install roadmap@doyled-it-skills -y'
-  if grep -Fq 'claude plugin install superpowers@' "$MOCK_LOG"; then fail 'Claude must get dependencies from plugin dependencies, not direct installs'; fi
+  assert_log_contains 'claude plugin install superpowers@doyled-it-skills -y'
   codex_expected=$(closure_ids development-loop roadmap | sed 's/.*/codex plugin add &/')
   [[ $(grep '^codex plugin add ' "$MOCK_LOG" | sed -n '1,$p') == "$codex_expected" ]] || fail 'Codex did not add the exact dependency-ordered set'
   assert_file_contains "$TEST_HOME/.claude/settings.json" '"autoUpdate": true'
@@ -422,7 +422,8 @@ scenario_core_install_is_native_reversible_and_idempotent() {
   assert_log_contains 'claude plugin marketplace update doyled-it-skills'
   assert_log_contains 'codex plugin marketplace upgrade doyled-it-skills'
   assert_file_contains "$TEST_HOME/.claude/settings.json" '"autoUpdate": true'
-  [[ $(grep -Fxc 'claude plugin install roadmap@doyled-it-skills -y' "$MOCK_LOG") == 2 ]] || fail 'repeat setup did not request roadmap once per Claude install'
+  [[ $(grep -Fxc 'claude plugin install roadmap@doyled-it-skills -y' "$MOCK_LOG") == 1 ]] || fail 'repeat setup reinstalled roadmap'
+  [[ $(grep -Fxc 'claude plugin update roadmap@doyled-it-skills' "$MOCK_LOG") == 1 ]] || fail 'repeat setup did not update roadmap'
   [[ $(grep -Fxc 'codex plugin add roadmap@doyled-it-skills' "$MOCK_LOG") == 2 ]] || fail 'repeat setup did not request roadmap once per Codex install'
 
   env HOME="$TEST_HOME" bash "$ROOT/scripts/restore.sh" latest >"$TEST_SANDBOX/restore.out"
@@ -859,7 +860,7 @@ scenario_opt_outs_skip_requested_components() {
   run_install --skip-codegraph --skip-instructions --no-multi-agent >"$TEST_SANDBOX/symlink-opt-out.out"
   [[ -L $TEST_HOME/.claude/CLAUDE.md && -L $TEST_HOME/.codex/AGENTS.md ]] || fail 'plugin-only install replaced instruction symlinks'
   [[ $(cat "$TEST_SANDBOX/shared-instructions") == 'Dotfile-managed instructions' ]] || fail 'plugin-only install changed symlink targets'
-  assert_log_contains 'claude plugin install development-loop@doyled-it-skills -y'
+  assert_log_contains 'claude plugin update development-loop@doyled-it-skills'
   assert_log_contains 'codex plugin add development-loop@doyled-it-skills'
   pass 'opt-out flags skip their components'
 }
@@ -988,12 +989,75 @@ scenario_marketplace_and_plugin_failures_are_not_masked() {
   pass 'marketplace and plugin failures preserve their real failure semantics'
 }
 
+write_stateful_claude_mock() {
+  # Claude Code with installed plugins held in a state file: id<TAB>version, with versions taken from the fixture.
+  local base="$TEST_SANDBOX/basebin"
+  mkdir -p "$base"
+  write_recording_mock claude
+  mv "$TEST_BIN/claude" "$base/claude"
+  cat >"$TEST_BIN/claude" <<'MOCK'
+#!/usr/bin/env bash
+state="$TEST_SANDBOX/claude-state.tsv"
+touch "$state"
+market_version() {
+  "$REAL_NODE" -e "const m=JSON.parse(require('fs').readFileSync(process.argv[1]+'/.claude-plugin/marketplace.json','utf8'));const p=m.plugins.find((x)=>x.name===process.argv[2]);console.log((p&&p.version)||'1.0.0')" "$MOCK_ROOT" "$1"
+}
+if [[ ${1-} == plugin && ${2-} == list ]]; then
+  printf 'claude %s\n' "$*" >>"$MOCK_LOG"
+  "$REAL_NODE" -e "
+const fs=require('fs');
+const rows=fs.readFileSync(process.argv[1],'utf8').split('\n').filter(Boolean).map((l)=>l.split('\t'));
+const have=new Set(rows.map((r)=>r[0]));
+console.log(JSON.stringify(rows.map(([id,version])=>({id,version,enabled:!(id.startsWith('development-loop@')&&!have.has('superpowers@doyled-it-skills'))}))));
+" "$state"
+  exit 0
+fi
+if [[ ${1-} == plugin && ${2-} == install ]]; then
+  printf 'claude %s\n' "$*" >>"$MOCK_LOG"
+  id=$3
+  grep -q "^$id	" "$state" || printf '%s\t%s\n' "$id" "$(market_version "${id%@*}")" >>"$state"
+  exit 0
+fi
+if [[ ${1-} == plugin && ${2-} == update ]]; then
+  printf 'claude %s\n' "$*" >>"$MOCK_LOG"
+  id=$3
+  grep -v "^$id	" "$state" >"$state.new" || true
+  printf '%s\t%s\n' "$id" "$(market_version "${id%@*}")" >>"$state.new"
+  mv "$state.new" "$state"
+  exit 0
+fi
+exec "$TEST_SANDBOX/basebin/claude" "$@"
+MOCK
+  chmod +x "$TEST_BIN/claude"
+}
+
 scenario_failed_claude_install_is_counted_once() {
   new_sandbox
   write_recording_mock claude
   if MOCK_FAIL_CLAUDE_INSTALL=skill-craft@doyled-it-skills run_install --claude-only --plugins skill-craft --skip-codegraph --skip-instructions >"$TEST_SANDBOX/once.out" 2>&1; then fail 'a failing Claude plugin install must fail the run'; fi
   assert_file_contains "$TEST_SANDBOX/once.out" '1 plugin installation(s) failed: skill-craft@doyled-it-skills'
   pass 'a failed Claude install is counted and listed once'
+}
+
+scenario_claude_installs_the_whole_set_and_updates_old_installs() {
+  local id
+  local list
+  new_sandbox
+  write_stateful_claude_mock
+  printf '%s\t%s\n' development-loop@doyled-it-skills 1.6.0 roadmap@doyled-it-skills 1.2.0 nonfiction-superpowers@doyled-it-skills 1.0.0 >"$TEST_SANDBOX/claude-state.tsv"
+  run_install --claude-only --plugins development-loop,roadmap,nonfiction-superpowers --skip-codegraph --skip-instructions >"$TEST_SANDBOX/set.out" 2>&1 || { cat "$TEST_SANDBOX/set.out" >&2; fail 'installer must succeed from older installs'; }
+  for id in $(closure_ids development-loop roadmap nonfiction-superpowers); do
+    grep -q "^$id	" "$TEST_SANDBOX/claude-state.tsv" || fail "$id is not installed"
+  done
+  list=$(env HOME="$TEST_HOME" PATH="$TEST_BIN:/usr/bin:/bin" claude plugin list --json)
+  [[ $list != *'"enabled":false'* ]] || fail 'a plugin is disabled by an unmet dependency'
+  grep -Fq 'development-loop@doyled-it-skills	1.8.0' "$TEST_SANDBOX/claude-state.tsv" || fail 'development-loop was not updated'
+  grep -Fq 'roadmap@doyled-it-skills	1.3.0' "$TEST_SANDBOX/claude-state.tsv" || fail 'roadmap was not updated'
+  grep -Fq 'nonfiction-superpowers@doyled-it-skills	1.2.0' "$TEST_SANDBOX/claude-state.tsv" || fail 'nonfiction-superpowers was not updated'
+  assert_log_contains 'claude plugin update development-loop@doyled-it-skills'
+  assert_log_contains 'claude plugin install superpowers@doyled-it-skills -y'
+  if grep -Fq 'claude plugin update superpowers@' "$MOCK_LOG"; then fail 'a plugin installed in this run must not also be updated'; fi
+  pass 'Claude Code installs the whole set and updates older installs to marketplace versions'
 }
 
 scenario_core_install_is_native_reversible_and_idempotent
@@ -1025,5 +1089,6 @@ scenario_help_is_available
 scenario_codegraph_instruction_side_effects_are_reversible
 scenario_marketplace_and_plugin_failures_are_not_masked
 scenario_failed_claude_install_is_counted_once
+scenario_claude_installs_the_whole_set_and_updates_old_installs
 
 printf '\nAll installer tests passed\n'

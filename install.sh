@@ -574,30 +574,57 @@ record_set_failure() {
 verify_claude_set() {
   local expected=$1
   local inventory="$WORK_DIR/claude-installed.json"
+  local result
   local missing
+  local stale
+  local root
   if ! claude plugin list --json >"$inventory"; then
     warn 'could not read the Claude Code plugin list to verify the install'
     return 0
   fi
-  if ! missing=$(node - "$inventory" "$expected" "$SET_FAILED_IDS" <<'JS'
+  root=$(marketplace_root claude) || root=''
+  if ! result=$(node - "$inventory" "$expected" "$SET_FAILED_IDS" "$root" <<'JS'
 const fs = require('node:fs');
-const [file, expected, failed] = process.argv.slice(2);
+const path = require('node:path');
+const [file, expected, failed, root] = process.argv.slice(2);
 // Ids whose install already failed are counted once, where they failed.
 const skip = new Set(failed.split(' ').filter(Boolean));
 const installed = JSON.parse(fs.readFileSync(file, 'utf8'));
 if (!Array.isArray(installed)) throw new Error('unexpected plugin list shape');
 const have = new Set(installed.filter((item) => item.enabled !== false).map((item) => item.id));
 const want = fs.readFileSync(expected, 'utf8').split('\n').filter(Boolean);
+const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
+// The version the marketplace offers: its own entry, else the manifest of the plugin. Upstream plugins have neither.
+const offered = new Map();
+const market = root ? readJson(path.join(root, '.claude-plugin', 'marketplace.json')) : null;
+for (const plugin of market?.plugins ?? []) {
+  let version = plugin.version;
+  if (!version && typeof plugin.source === 'string') {
+    version = readJson(path.join(root, plugin.source, '.claude-plugin', 'plugin.json'))?.version;
+  }
+  if (version) offered.set(`${plugin.name}@${market.name}`, version);
+}
+const versions = new Map(installed.map((item) => [item.id, item.version]));
+const stale = want.filter((id) => !skip.has(id) && have.has(id) && offered.has(id) && versions.get(id) &&
+  versions.get(id) !== offered.get(id)).map((id) => `${id} (${versions.get(id)}, want ${offered.get(id)})`);
 console.log(want.filter((id) => !skip.has(id) && !have.has(id)).join(' '));
+console.log(stale.join(', '));
 JS
   ); then
     warn 'could not read the Claude Code plugin list to verify the install'
     return 0
   fi
+  missing=$(printf '%s\n' "$result" | sed -n 1p)
+  stale=$(printf '%s\n' "$result" | sed -n 2p)
   if [[ -n $missing ]]; then
     warn "Claude Code is missing or has disabled: $missing"
     SET_FAILURES=$((SET_FAILURES + 1))
     SET_FAILED_IDS="$SET_FAILED_IDS $missing"
+  fi
+  if [[ -n $stale ]]; then
+    warn "Claude Code has plugins that are not at the marketplace version: $stale"
+    SET_FAILURES=$((SET_FAILURES + 1))
+    SET_FAILED_IDS="$SET_FAILED_IDS ${stale%% *}"
   fi
 }
 
@@ -687,9 +714,22 @@ JS
   fi
 }
 
+# Print the ids Claude Code has installed, one per line; nothing when the list cannot be read.
+claude_installed_ids() {
+  local inventory="$WORK_DIR/claude-preinstalled.json"
+  claude plugin list --json >"$inventory" 2>/dev/null || return 0
+  node - "$inventory" <<'JS' 2>/dev/null || true
+const fs = require('node:fs');
+const items = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+if (Array.isArray(items)) console.log(items.map((item) => item.id).join('\n'));
+JS
+}
+
 install_claude_core() {
   local set_file="$WORK_DIR/claude-set.txt"
   local plugin
+  local ids
+  local installed_ids
   local resolved=true
   if ! command -v claude >/dev/null 2>&1; then
     warn 'Claude Code CLI not found; skipped Claude plugin installation'
@@ -699,12 +739,26 @@ install_claude_core() {
   say "Installing doyled-it plugins in Claude Code: ${PLUGIN_ROOTS[*]}"
   claude_marketplace "$WORKFLOW_MARKETPLACE" "$WORKFLOW_MARKETPLACE_NAME"
   resolve_plugin_set claude "$set_file" || resolved=false
-  for plugin in "${PLUGIN_ROOTS[@]}"; do
-    if ! claude plugin install "$plugin@$WORKFLOW_MARKETPLACE_NAME" -y >/dev/null; then
-      warn "could not install $plugin@$WORKFLOW_MARKETPLACE_NAME for Claude Code"
-      record_set_failure "$plugin@$WORKFLOW_MARKETPLACE_NAME"
+  # The whole set is installed, not only the roots: a root that is already present would otherwise never
+  # bring in a dependency it lacks. Ids that are already installed are updated to the marketplace version.
+  if [[ $resolved == true ]]; then
+    ids=$(cat "$set_file")
+  else
+    ids=$(printf '%s@'"$WORKFLOW_MARKETPLACE_NAME"'\n' "${PLUGIN_ROOTS[@]}")
+  fi
+  installed_ids=$(claude_installed_ids)
+  while IFS= read -r plugin; do
+    [[ -n $plugin ]] || continue
+    if grep -Fxq -- "$plugin" <<<"$installed_ids"; then
+      if ! claude plugin update "$plugin" >/dev/null; then
+        warn "could not update $plugin for Claude Code"
+        record_set_failure "$plugin"
+      fi
+    elif ! claude plugin install "$plugin" -y >/dev/null; then
+      warn "could not install $plugin for Claude Code"
+      record_set_failure "$plugin"
     fi
-  done
+  done <<<"$ids"
   if [[ $resolved == true ]]; then
     verify_claude_set "$set_file"
     warn_old_marketplace_duplicates claude "$set_file"

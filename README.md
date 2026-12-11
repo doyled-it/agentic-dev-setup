@@ -52,7 +52,7 @@ For programs spanning several issues, workers, or sessions, the instructions rou
 | `--dry-run` | Print intended actions without changing the system. |
 | `--index PATH` | Initialize or sync one repository after setup. Repeat for more paths. |
 
-Claude Code resolves plugin dependencies itself. Codex ignores them, so the installer expands the set with the marketplace's `scripts/plugin-set.cjs` and adds each plugin, counting any failure and continuing. It turns on `autoUpdate` for the marketplace in Claude Code after every add or update, because re-adding a marketplace drops it. Codex has no such setting, so it refreshes when you rerun the installer. Claude Security is skipped on Codex. If an earlier setup left copies from `superpowers-marketplace` or `claude-plugins-official`, the installer warns that they load twice and leaves removal to you ([removal](docs/removal.md)).
+The installer expands the roots with the marketplace's `scripts/plugin-set.cjs` and handles every id of the set on both agents, counting any failure and continuing. On Claude Code it installs each id that is missing and runs `claude plugin update` for each one already installed, then checks that every id is enabled and at the marketplace version. It turns on `autoUpdate` for the marketplace in Claude Code after every add or update, because re-adding a marketplace drops it. Codex has no such setting, so it refreshes when you rerun the installer. Claude Security is skipped on Codex. If an earlier setup left copies from `superpowers-marketplace` or `claude-plugins-official`, the installer warns that they load twice and leaves removal to you ([removal](docs/removal.md)).
 
 Examples:
 
