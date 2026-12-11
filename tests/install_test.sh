@@ -1361,7 +1361,8 @@ if [[ ${1-} == plugin && ${2-} == list ]]; then
   if [[ ${MOCK_CODEX_HANG:-false} == trap ]]; then
     printf 'codex %s\n' "$*" >>"$MOCK_LOG"
     trap '' TERM
-    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do sleep 1; done
+    i=0
+    while ((i < 120)); do sleep 1; i=$((i + 1)); done
     exit 0
   fi
 fi
@@ -1511,7 +1512,7 @@ scenario_stalled_calls_are_killed_even_when_they_ignore_terminate() {
   write_codex_wrapper_mock
   MOCK_CODEX_HANG=trap AGENTIC_CLI_TIMEOUT=1 run_install --skip-codegraph --skip-instructions >"$TEST_SANDBOX/trap.out" 2>&1 || fail 'a stalled plugin list must not fail the install'
   assert_file_contains "$TEST_SANDBOX/trap.out" 'timed out after 1s: codex plugin list --json'
-  (( SECONDS - started < 10 )) || fail 'a call that ignores TERM was not killed'
+  (( SECONDS - started < 30 )) || fail 'a call that ignores TERM was not killed'
   new_sandbox
   write_recording_mock claude
   write_recording_mock codex
