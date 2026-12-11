@@ -927,6 +927,7 @@ scenario_remove_legacy_skips_marketplace_removal_when_the_marketplace_list_stall
   seed_legacy codex 'superpowers@superpowers-marketplace' 'superpowers-marketplace'
   MOCK_HANG_MP_LIST=codex AGENTIC_CLI_TIMEOUT=1 run_install --remove-legacy --codex-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/mpstall.out" 2>&1 || fail 'a stalled marketplace list must not fail the run'
   if grep -Eq '^codex plugin marketplace remove' "$MOCK_LOG"; then fail 'removed a marketplace after a stalled marketplace list'; fi
+  assert_file_contains "$TEST_SANDBOX/mpstall.out" 'timed out after 1s: codex plugin marketplace list --json'
   pass '--remove-legacy skips marketplace removal when the marketplace list stalls'
 }
 
