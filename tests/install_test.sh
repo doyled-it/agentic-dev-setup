@@ -1060,6 +1060,44 @@ scenario_claude_installs_the_whole_set_and_updates_old_installs() {
   pass 'Claude Code installs the whole set and updates older installs to marketplace versions'
 }
 
+write_codex_wrapper_mock() {
+  # Wraps the recording Codex mock: hangs on an unfiltered plugin list, reports a versioned plugin for a filtered one.
+  local base="$TEST_SANDBOX/basebin"
+  mkdir -p "$base"
+  write_recording_mock codex
+  mv "$TEST_BIN/codex" "$base/codex"
+  cat >"$TEST_BIN/codex" <<'MOCK'
+#!/usr/bin/env bash
+if [[ ${1-} == plugin && ${2-} == list ]]; then
+  if [[ " $* " == *' -m '* ]]; then
+    printf 'codex %s\n' "$*" >>"$MOCK_LOG"
+    printf '{"installed":[{"pluginId":"roadmap@doyled-it-skills","installed":true,"version":"1.2.0"}]}\n'
+    exit 0
+  fi
+  if [[ ${MOCK_CODEX_HANG:-false} == true ]]; then
+    printf 'codex %s\n' "$*" >>"$MOCK_LOG"
+    exec sleep 20
+  fi
+fi
+if [[ ${1-} == plugin && ${2-} == marketplace && ${3-} == upgrade ]]; then
+  cp "$HOME/.codex/config.toml" "$TEST_SANDBOX/config.at-upgrade" 2>/dev/null || true
+fi
+exec "$TEST_SANDBOX/basebin/codex" "$@"
+MOCK
+  chmod +x "$TEST_BIN/codex"
+}
+
+scenario_codex_verification_does_not_hang() {
+  local started=$SECONDS
+  new_sandbox
+  write_recording_mock claude
+  write_codex_wrapper_mock
+  MOCK_CODEX_HANG=true AGENTIC_CLI_TIMEOUT=2 run_install --skip-codegraph --skip-instructions >"$TEST_SANDBOX/hang.out" 2>&1 || { cat "$TEST_SANDBOX/hang.out" >&2; fail 'a stalled Codex plugin list must not fail the install'; }
+  assert_file_contains "$TEST_SANDBOX/hang.out" 'timed out after 2s: codex plugin list --json'
+  (( SECONDS - started < 15 )) || fail 'the stalled Codex plugin list was not cut off'
+  pass 'a stalled Codex plugin list is cut off with a message naming the call'
+}
+
 scenario_core_install_is_native_reversible_and_idempotent
 scenario_missing_codex_warns_and_continues
 scenario_missing_codegraph_installs_known_good_package
@@ -1090,5 +1128,6 @@ scenario_codegraph_instruction_side_effects_are_reversible
 scenario_marketplace_and_plugin_failures_are_not_masked
 scenario_failed_claude_install_is_counted_once
 scenario_claude_installs_the_whole_set_and_updates_old_installs
+scenario_codex_verification_does_not_hang
 
 printf '\nAll installer tests passed\n'

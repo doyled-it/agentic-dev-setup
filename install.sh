@@ -685,12 +685,36 @@ JS
   fi
 }
 
+# Run a command with its stdout in a file, giving up after AGENTIC_CLI_TIMEOUT seconds (default 60).
+# A stalled plugin manager call must not hang the installer; the message names the call.
+run_with_timeout() {
+  local output=$1
+  local limit=${AGENTIC_CLI_TIMEOUT:-60}
+  local ticks=0
+  local pid
+  shift
+  "$@" >"$output" &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if ((ticks >= limit * 5)); then
+      pkill -P "$pid" 2>/dev/null || true
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      warn "timed out after ${limit}s: $*"
+      return 124
+    fi
+    sleep 0.2
+    ticks=$((ticks + 1))
+  done
+  wait "$pid"
+}
+
 warn_old_marketplace_duplicates() {
   local host=$1
   local set_file=$2
   local inventory="$WORK_DIR/$host-duplicates.json"
   local found
-  if ! "$host" plugin list --json >"$inventory"; then
+  if ! run_with_timeout "$inventory" "$host" plugin list --json; then
     warn "could not read the $host plugin list to look for duplicate copies"
     return 0
   fi
@@ -802,7 +826,7 @@ retire_full_plugins() {
   local present
   local retired='context7 playwright'
   [[ $host != codex ]] || retired="$retired claude-security"
-  "$host" plugin list --json >"$inventory"
+  run_with_timeout "$inventory" "$host" plugin list --json || die "could not read the $host plugin list to find retired plugins"
   for plugin in $retired; do
     present=$(node - "$inventory" "$host" "$plugin@$RETIRED_MARKETPLACE_NAME" <<'JS'
 const fs = require('node:fs');
