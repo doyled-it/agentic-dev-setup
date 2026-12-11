@@ -46,7 +46,9 @@ codex plugin remove PLUGIN@MARKETPLACE
 
 Every selector ends in `@doyled-it-skills`. Print the exact set with `node scripts/plugin-set.cjs` from the marketplace checkout, or list what is installed with `claude plugin list` and `codex plugin list`. On Claude Code, `claude plugin uninstall` of a root leaves its dependencies in place until `claude plugin prune`.
 
-Copies from earlier setups use other marketplace names, for example `superpowers@superpowers-marketplace` and `PLUGIN@claude-plugins-official`. They install separately from the doyled-it copies, so the installer warns about them and you remove them with the commands above.
+Copies from earlier setups use other marketplace names, for example `superpowers@superpowers-marketplace` and `PLUGIN@claude-plugins-official`. They install separately from the doyled-it copies, so the installer warns about them. Rerun it with `--remove-legacy` to remove them, or use the commands above.
+
+`--remove-legacy` acts per agent, and only after that agent's doyled-it set is installed and verified. It removes each duplicate copy from `superpowers-marketplace`, `claude-plugins-official` and `earthtojake`, and the old `frontend-design` and `skill-creator` plugins when `interface-craft` and `skill-craft` are installed. It leaves every other plugin from those marketplaces alone, removes `superpowers-marketplace` and `earthtojake` only when this run removed a plugin from them and nothing installed still comes from them, and never removes `claude-plugins-official`. On Claude Code only user-scope copies count and are removed. A disabled legacy duplicate is neither warned about nor removed; remove it yourself with the commands above. A failed uninstall or marketplace removal is a warning, keeps that plugin's marketplace, and the run still exits 0. A plugin list that does not answer within `AGENTIC_CLI_TIMEOUT` seconds skips removal for that agent with a warning.
 
 Full setup already retires the old `context7` and `playwright` official plugins from selected agents, plus `claude-security` from Codex. Removing the current setup does not reinstall those retired plugins.
 
