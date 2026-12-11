@@ -849,7 +849,7 @@ run_with_timeout() {
   local pid
   shift
   set -m
-  "$@" >"$output" &
+  "$@" >"$output" </dev/null &
   pid=$!
   set +m
   while kill -0 "$pid" 2>/dev/null; do
