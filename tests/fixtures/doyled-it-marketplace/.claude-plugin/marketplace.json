@@ -7,6 +7,7 @@
   "plugins": [
     {
       "name": "nonfiction-superpowers",
+      "version": "1.2.0",
       "description": "A composable workflow for nonfiction prose, plus Diataxis-based software documentation. Start prose with writing-nonfiction and software docs with writing-software-docs.",
       "author": {
         "name": "doyled-it"
@@ -41,6 +42,7 @@
     },
     {
       "name": "development-loop",
+      "version": "1.8.0",
       "description": "A disciplined development loop for any feature or bugfix, single-repo or multi-repo: ground understanding in codegraph, compose the superpowers phases (brainstorm, plan, TDD, finish), and verify the full cross-repo surface. Start with the development-loop skill. It also carries llm-feature-loop, for features where a language model does part of the work.",
       "author": {
         "name": "doyled-it"
@@ -65,6 +67,7 @@
     },
     {
       "name": "roadmap",
+      "version": "1.3.0",
       "description": "Coordinate from one agreed roadmap.json across three orchestration levels (program, epic lead, worker), with a kickoff question for model, effort and parallel epics, a standalone HTML timeline, epic ownership and handoffs, conditional Orca operating guidance, read-only drift reporting, and dry-run-first publishing to GitLab, GitHub or Forgejo. The tool never deletes and closes only its own drift issue. Includes a merge request check, scheduled drift reporting and Claude Code hooks, run through uv when it is installed. Start with the roadmap skill.",
       "author": {
         "name": "doyled-it"
