@@ -49,6 +49,7 @@ For programs spanning several issues, workers, or sessions, the instructions rou
 | `--skip-codegraph` | Leave the CodeGraph CLI and agent registration alone. |
 | `--skip-instructions` | Leave global instruction files alone. |
 | `--no-multi-agent` | Do not enable the Codex multi-agent feature. |
+| `--budget` | Opt in to token-budget guardrails. Claude Code gets the `budget-guard` plugin, merged `settings.json` keys (`env.CLAUDE_CODE_SUBAGENT_MODEL`, a Sonnet auto-compact window, Opus 5.5 effort; `model` is never touched), an `orchestrator-handoff` shim in `~/.config/agentic-dev-setup/bin`, and, when Orca is running, an `Orchestrator context monitor` automation (every 20 minutes, Haiku, precheck-driven). Claude and Codex instructions gain a "Model tiers and budget" section. Codex-only runs get the section and nothing else. A later run without `--budget` drops the section again; settings, plugin, shim and automation stay ([removal](docs/removal.md)). |
 | `--dry-run` | Print intended actions without changing the system. |
 | `--index PATH` | Initialize or sync one repository after setup. Repeat for more paths. |
 

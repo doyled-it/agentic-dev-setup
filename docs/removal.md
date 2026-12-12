@@ -112,4 +112,12 @@ If this setup was the reason the feature was enabled, disable it with:
 codex features disable multi_agent
 ```
 
+## Undo `--budget`
+
+- Instructions: rerun `./install.sh` without `--budget` to drop the "Model tiers and budget" section, or use `./scripts/restore.sh latest`.
+- Settings: restore the file from `~/.config/agentic-dev-setup/settings-backups/*-budget/settings.json`, or delete `env.CLAUDE_CODE_SUBAGENT_MODEL`, `modelSettings["claude-sonnet-5-5"].autoCompactWindow` and `modelSettings["claude-opus-5-5"].effortLevel` by hand.
+- Plugin: `claude plugin uninstall budget-guard@doyled-it-skills`.
+- Shim: `rm -r "$HOME/.config/agentic-dev-setup/bin"` (it holds only `orchestrator-handoff`).
+- Orca: delete the `Orchestrator context monitor` automation in Orca (`orca automations list`, then remove it from the app) and remove the `~/.claude/orchestrator-handoff` folder registration with `orca repo list` and the app. The folder keeps the monitor's config and state; delete it only if you no longer want them.
+
 These commands are deliberately manual. The installer does not record whether a plugin, marketplace, CodeGraph registration, or feature flag existed before it ran, so an automatic uninstall could remove shared user state.
