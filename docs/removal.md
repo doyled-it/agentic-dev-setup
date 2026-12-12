@@ -114,7 +114,7 @@ codex features disable multi_agent
 
 ## Undo `--budget`
 
-- Instructions: rerun `./install.sh` without `--budget` to drop the "Model tiers and budget" section, or use `./scripts/restore.sh latest`.
+- Opt-in and instructions: `./install.sh --no-budget` removes the `~/.config/agentic-dev-setup/budget-enabled` marker and drops the "Model tiers and budget" section. It leaves everything below in place. A plain rerun without `--budget` keeps budget on while the marker exists. `./scripts/restore.sh latest` also restores the earlier instruction files.
 - Settings: restore the file from `~/.config/agentic-dev-setup/settings-backups/*-budget/settings.json`, or delete `env.CLAUDE_CODE_SUBAGENT_MODEL`, `modelSettings["claude-sonnet-5-5"].autoCompactWindow` and `modelSettings["claude-opus-5-5"].effortLevel` by hand.
 - Plugin: `claude plugin uninstall budget-guard@doyled-it-skills`.
 - Shim: `rm -r "$HOME/.config/agentic-dev-setup/bin"` (it holds only `orchestrator-handoff`).

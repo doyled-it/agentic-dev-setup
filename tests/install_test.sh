@@ -977,6 +977,7 @@ scenario_help_is_available() {
   assert_file_contains "$TEST_SANDBOX/help.out" 'Usage:'
   assert_file_contains "$TEST_SANDBOX/help.out" '--index PATH'
   assert_file_contains "$TEST_SANDBOX/help.out" '--budget'
+  assert_file_contains "$TEST_SANDBOX/help.out" '--no-budget'
   pass 'help documents installer modes'
 }
 
@@ -1057,6 +1058,7 @@ scenario_budget_off_changes_nothing() {
   run_install --skip-codegraph >"$TEST_SANDBOX/off.out"
   assert_log_lacks 'budget-guard'
   assert_log_lacks 'orca '
+  assert_path_absent "$TEST_HOME/.config/agentic-dev-setup/budget-enabled"
   [[ $(settings_value env CLAUDE_CODE_SUBAGENT_MODEL) == '<unset>' ]] || fail 'budget env key written without --budget'
   [[ $(settings_value modelSettings) == '<unset>' ]] || fail 'modelSettings written without --budget'
   [[ $(budget_backup_count) -eq 0 ]] || fail 'budget settings backup made without --budget'
@@ -1110,8 +1112,8 @@ scenario_budget_instruction_section_only_with_flag() {
   done
   assert_file_contains "$TEST_HOME/.claude/CLAUDE.md" '@'
   if grep -Fq 'Model tiers and budget' "$TEST_HOME/.claude/CLAUDE.md"; then fail 'Claude file should import, not inline'; fi
-  run_install --skip-codegraph >"$TEST_SANDBOX/i2.out"
-  if grep -Fq 'Model tiers and budget' "$TEST_HOME/.config/agentic-dev-setup/AGENTS.md"; then fail 'section not removed on a run without --budget'; fi
+  run_install --no-budget --skip-codegraph >"$TEST_SANDBOX/i2.out"
+  if grep -Fq 'Model tiers and budget' "$TEST_HOME/.config/agentic-dev-setup/AGENTS.md"; then fail 'section not removed by --no-budget'; fi
   new_sandbox
   write_recording_mock codex
   write_recording_mock claude
@@ -1215,6 +1217,45 @@ scenario_budget_orca_absent_or_stopped_warns() {
   pass 'absent or stopped Orca warns and does not fail'
 }
 
+scenario_budget_opt_in_persists_until_no_budget() {
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codex
+  write_orca_mock
+  local marker="$TEST_HOME/.config/agentic-dev-setup/budget-enabled"
+  local canonical="$TEST_HOME/.config/agentic-dev-setup/AGENTS.md"
+  MOCK_FAIL_CLAUDE_INSTALL=budget-guard@doyled-it-skills run_install --budget --skip-codegraph >"$TEST_SANDBOX/p0.out" 2>&1 && fail 'failed plugin install must fail the run'
+  assert_path_absent "$marker"
+  run_install --budget --skip-codegraph >"$TEST_SANDBOX/p1.out"
+  [[ -f $marker ]] || fail 'successful --budget run did not write the marker'
+  run_install --skip-codegraph >"$TEST_SANDBOX/p2.out"
+  assert_file_contains "$TEST_SANDBOX/p2.out" 'Budget stays on from an earlier --budget run'
+  assert_file_contains "$canonical" '## Model tiers and budget'
+  assert_file_contains "$TEST_HOME/.codex/AGENTS.md" '## Model tiers and budget'
+  assert_log_contains 'claude plugin install budget-guard@doyled-it-skills -y'
+  run_install --skip-codegraph >"$TEST_SANDBOX/p3.out"
+  assert_file_contains "$TEST_SANDBOX/p3.out" 'Global instructions already current'
+  run_install --dry-run >"$TEST_SANDBOX/p4.out"
+  assert_file_contains "$TEST_SANDBOX/p4.out" 'Budget stays on from an earlier --budget run'
+  run_install --no-budget --dry-run >"$TEST_SANDBOX/p5.out"
+  assert_file_contains "$TEST_SANDBOX/p5.out" 'Would remove the budget-enabled marker'
+  [[ -f $marker ]] || fail 'dry-run removed the marker'
+  cp "$TEST_HOME/.claude/settings.json" "$TEST_SANDBOX/settings.budget"
+  run_install --no-budget --skip-codegraph >"$TEST_SANDBOX/p6.out"
+  assert_path_absent "$marker"
+  if grep -Fq 'Model tiers and budget' "$canonical" "$TEST_HOME/.codex/AGENTS.md"; then fail '--no-budget kept the section'; fi
+  assert_file_contains "$TEST_SANDBOX/p6.out" 'docs/removal.md'
+  assert_file_contains "$TEST_SANDBOX/p6.out" 'left in place'
+  [[ $(settings_value env CLAUDE_CODE_SUBAGENT_MODEL) == '"claude-sonnet-5-5"' ]] || fail '--no-budget removed settings'
+  : >"$MOCK_LOG"
+  run_install --skip-codegraph >"$TEST_SANDBOX/p7.out"
+  assert_log_lacks 'budget-guard'
+  if grep -Fq 'Model tiers and budget' "$canonical"; then fail 'section came back after --no-budget'; fi
+  if run_install --budget --no-budget --skip-codegraph >"$TEST_SANDBOX/p8.out" 2>&1; then fail '--budget with --no-budget must be an error'; fi
+  assert_file_contains "$TEST_SANDBOX/p8.out" '--budget and --no-budget cannot be combined'
+  pass 'budget opt-in persists through a marker until --no-budget'
+}
+
 scenario_budget_dry_run_changes_nothing() {
   new_sandbox
   write_recording_mock claude
@@ -1269,6 +1310,7 @@ scenario_budget_codex_only_gets_instructions_without_plugin
 scenario_budget_shim_picks_highest_version_and_errors_without_one
 scenario_budget_orca_registers_and_upserts_monitor
 scenario_budget_orca_absent_or_stopped_warns
+scenario_budget_opt_in_persists_until_no_budget
 scenario_budget_dry_run_changes_nothing
 
 printf '\nAll installer tests passed\n'

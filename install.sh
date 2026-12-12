@@ -26,6 +26,9 @@ SKIP_INSTRUCTIONS=false
 ENABLE_MULTI_AGENT=true
 DRY_RUN=false
 BUDGET=false
+NO_BUDGET=false
+BUDGET_FROM_MARKER=false
+BUDGET_MARKER="$CONFIG_ROOT/budget-enabled"
 BUDGET_DIR="$HOME/.claude/orchestrator-handoff"
 SHIM_FILE="$CONFIG_ROOT/bin/orchestrator-handoff"
 SET_FAILURES=0
@@ -94,6 +97,8 @@ Options:
   --no-multi-agent     Do not enable Codex multi-agent support
   --budget             Opt in to token-budget guardrails: budget-guard plugin, Claude
                        settings, model-tier instructions, and the Orca context monitor
+  --no-budget          Turn the budget opt-in off: drop the instruction section and the
+                       marker, and leave the plugin, settings, shim and automation in place
   --dry-run            Report intended actions without making changes
   --index PATH         Initialize or sync a repository after setup; repeatable
   -h, --help           Show this help
@@ -142,6 +147,9 @@ parse_args() {
       --budget)
         BUDGET=true
         ;;
+      --no-budget)
+        NO_BUDGET=true
+        ;;
       --index)
         shift
         (($# > 0)) || die '--index requires a path'
@@ -159,6 +167,13 @@ parse_args() {
     shift
   done
 
+  if [[ $BUDGET == true && $NO_BUDGET == true ]]; then
+    die '--budget and --no-budget cannot be combined'
+  fi
+  if [[ $BUDGET == false && $NO_BUDGET == false && -f $BUDGET_MARKER ]]; then
+    BUDGET=true
+    BUDGET_FROM_MARKER=true
+  fi
   if [[ $SKIP_CODEGRAPH == true && $INDEX_COUNT -gt 0 ]]; then
     die '--skip-codegraph cannot be combined with --index'
   fi
@@ -218,7 +233,17 @@ describe_dry_run() {
   if [[ $INSTALL_CODEX == true && $ENABLE_MULTI_AGENT == true ]]; then
     say 'Would enable Codex multi-agent support'
   fi
+  if [[ $NO_BUDGET == true ]]; then
+    say 'Would drop the Model tiers and budget section from the managed instructions'
+    if [[ -f $BUDGET_MARKER ]]; then
+      say 'Would remove the budget-enabled marker'
+    fi
+    say 'Would leave the budget plugin, settings, shim and Orca automation in place (docs/removal.md)'
+  fi
   if [[ $BUDGET == true ]]; then
+    if [[ $BUDGET_FROM_MARKER == true ]]; then
+      say 'Budget stays on from an earlier --budget run (use --no-budget to turn it off)'
+    fi
     if [[ $INSTALL_CLAUDE == true ]]; then
       say "Would add $BUDGET_PLUGIN to the Claude Code plugins"
       say 'Would merge budget settings into ~/.claude/settings.json (subagent model, compaction window, orchestrator effort) after a backup'
@@ -1037,6 +1062,9 @@ if [[ $DRY_RUN == true ]]; then
 fi
 validate_explicit_targets
 command -v node >/dev/null 2>&1 || die 'Node.js is required to resolve the doyled-it plugin set'
+if [[ $BUDGET_FROM_MARKER == true ]]; then
+  say 'Budget stays on from an earlier --budget run (use --no-budget to turn it off)'
+fi
 if [[ $FULL_INSTALL == true ]]; then
   bash "$ROOT/scripts/install-full-runtime.sh" --preflight
 fi
@@ -1076,5 +1104,12 @@ if [[ $SKIP_INSTRUCTIONS == false ]]; then
 fi
 if ((SET_FAILURES > 0)); then
   die "$SET_FAILURES plugin installation(s) failed:$SET_FAILED_IDS"
+fi
+if [[ $BUDGET == true ]]; then
+  mkdir -p -- "$CONFIG_ROOT"
+  printf 'enabled\n' >"$BUDGET_MARKER"
+elif [[ $NO_BUDGET == true ]]; then
+  rm -f -- "$BUDGET_MARKER"
+  say 'Budget turned off. The instruction section and marker are gone; the budget-guard plugin, Claude settings keys, orchestrator-handoff shim and Orca automation are left in place. See docs/removal.md to undo them.'
 fi
 say 'Setup complete. Restart active agent sessions to load new plugins and instructions.'
