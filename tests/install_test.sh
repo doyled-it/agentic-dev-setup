@@ -311,6 +311,65 @@ MOCK
   chmod +x "$path"
 }
 
+# Stateful orca mock: repos and automations live in files under the sandbox.
+write_orca_mock() {
+  cat >"$TEST_BIN/orca" <<'MOCK'
+#!/usr/bin/env bash
+printf 'orca %s\n' "$*" >>"$MOCK_LOG"
+printf 'orca argc=%s' "$#" >>"$MOCK_LOG"
+arg_number=1
+for arg in "$@"; do
+  printf ' arg%s=<%s>' "$arg_number" "$arg" >>"$MOCK_LOG"
+  arg_number=$((arg_number + 1))
+done
+printf '\n' >>"$MOCK_LOG"
+repos="$TEST_SANDBOX/orca-repos.json"
+autos="$TEST_SANDBOX/orca-automations.json"
+[[ -f $repos ]] || printf '[]\n' >"$repos"
+[[ -f $autos ]] || printf '[]\n' >"$autos"
+case "$1 $2" in
+  'status --json')
+    if [[ ${MOCK_ORCA_RUNNING:-true} == true ]]; then
+      printf '{"ok":true,"result":{"app":{"running":true}}}\n'
+    else
+      printf '{"ok":true,"result":{"app":{"running":false}}}\n'
+    fi
+    ;;
+  'repo list')
+    "$REAL_NODE" -e "console.log(JSON.stringify({ok:true,result:{repos:JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'))}}))" "$repos"
+    ;;
+  'repo add')
+    "$REAL_NODE" -e "const fs=require('fs');const r=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));r.push({id:'repo-'+(r.length+1),path:process.argv[2]});fs.writeFileSync(process.argv[1],JSON.stringify(r));console.log(JSON.stringify({ok:true,result:{repo:r[r.length-1]}}))" "$repos" "$4"
+    ;;
+  'automations list')
+    "$REAL_NODE" -e "console.log(JSON.stringify({ok:true,result:{automations:JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'))}}))" "$autos"
+    ;;
+  'automations create')
+    "$REAL_NODE" -e "const fs=require('fs');const a=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));a.push({id:'auto-'+(a.length+1),name:process.argv[2]});fs.writeFileSync(process.argv[1],JSON.stringify(a));console.log(JSON.stringify({ok:true,result:{automation:a[a.length-1]}}))" "$autos" "$4"
+    ;;
+  *)
+    printf '{"ok":true,"result":{}}\n'
+    ;;
+esac
+exit 0
+MOCK
+  chmod +x "$TEST_BIN/orca"
+}
+
+assert_log_lacks() {
+  if grep -Fq -- "$1" "$MOCK_LOG"; then fail "command log should not contain: $1"; fi
+}
+
+budget_backup_count() {
+  local root="$TEST_HOME/.config/agentic-dev-setup/settings-backups"
+  [[ -d $root ]] || { printf '0\n'; return; }
+  find "$root" -mindepth 1 -maxdepth 1 -type d -name '*-budget' | wc -l | tr -d ' '
+}
+
+settings_value() {
+  "$REAL_NODE" -e "const s=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));let v=s;for(const k of process.argv.slice(2)){v=v?.[k]}console.log(v===undefined?'<unset>':JSON.stringify(v))" "$TEST_HOME/.claude/settings.json" "$@"
+}
+
 run_install() {
   env HOME="$TEST_HOME" PATH="$TEST_BIN:$TEST_HOME/npm-runtime/bin:/usr/bin:/bin" MOCK_LOG="$MOCK_LOG" \
     bash "$ROOT/install.sh" "$@"
@@ -917,6 +976,7 @@ scenario_help_is_available() {
   run_install --help >"$TEST_SANDBOX/help.out"
   assert_file_contains "$TEST_SANDBOX/help.out" 'Usage:'
   assert_file_contains "$TEST_SANDBOX/help.out" '--index PATH'
+  assert_file_contains "$TEST_SANDBOX/help.out" '--budget'
   pass 'help documents installer modes'
 }
 
@@ -988,6 +1048,192 @@ scenario_marketplace_and_plugin_failures_are_not_masked() {
   pass 'marketplace and plugin failures preserve their real failure semantics'
 }
 
+scenario_budget_off_changes_nothing() {
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codex
+  write_orca_mock
+  seed_unrelated_configuration
+  run_install --skip-codegraph >"$TEST_SANDBOX/off.out"
+  assert_log_lacks 'budget-guard'
+  assert_log_lacks 'orca '
+  [[ $(settings_value env CLAUDE_CODE_SUBAGENT_MODEL) == '<unset>' ]] || fail 'budget env key written without --budget'
+  [[ $(settings_value modelSettings) == '<unset>' ]] || fail 'modelSettings written without --budget'
+  [[ $(budget_backup_count) -eq 0 ]] || fail 'budget settings backup made without --budget'
+  if grep -Fq 'Model tiers and budget' "$TEST_HOME/.config/agentic-dev-setup/AGENTS.md" "$TEST_HOME/.codex/AGENTS.md"; then fail 'tier section rendered without --budget'; fi
+  assert_path_absent "$TEST_HOME/.config/agentic-dev-setup/bin"
+  assert_path_absent "$TEST_HOME/.claude/orchestrator-handoff"
+  pass 'no --budget means no budget changes'
+}
+
+scenario_budget_claude_plugin_and_settings() {
+  new_sandbox
+  write_recording_mock claude
+  write_orca_mock
+  seed_unrelated_configuration
+  "$REAL_NODE" -e "const fs=require('fs');const f=process.argv[1];const s=JSON.parse(fs.readFileSync(f,'utf8'));s.model='opus[1m]';s.env={KEEP:'1'};fs.writeFileSync(f,JSON.stringify(s,null,2))" "$TEST_HOME/.claude/settings.json"
+  run_install --budget --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/b1.out"
+  assert_log_contains 'claude plugin install budget-guard@doyled-it-skills -y'
+  assert_log_contains 'claude plugin install development-loop@doyled-it-skills -y'
+  [[ $(settings_value env CLAUDE_CODE_SUBAGENT_MODEL) == '"claude-sonnet-5-5"' ]] || fail 'subagent model not set'
+  [[ $(settings_value env KEEP) == '"1"' ]] || fail 'existing env key lost'
+  [[ $(settings_value modelSettings claude-sonnet-5-5 autoCompactWindow) == 250000 ]] || fail 'compact window not set'
+  [[ $(settings_value modelSettings claude-opus-5-5 effortLevel) == '"high"' ]] || fail 'orchestrator effort not set'
+  [[ $(settings_value model) == '"opus[1m]"' ]] || fail 'model was touched'
+  [[ $(settings_value hooks Notification) != '<unset>' ]] || fail 'unrelated hooks lost'
+  [[ $(budget_backup_count) -eq 1 ]] || fail 'expected one budget settings backup'
+  local backup
+  backup=$(find "$TEST_HOME/.config/agentic-dev-setup/settings-backups" -type d -name '*-budget' | head -n 1)
+  if grep -Fq CLAUDE_CODE_SUBAGENT_MODEL "$backup/settings.json"; then fail 'backup is not the pre-merge file'; fi
+  run_install --budget --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/b2.out"
+  assert_file_contains "$TEST_SANDBOX/b2.out" 'Budget settings already current'
+  [[ $(budget_backup_count) -eq 1 ]] || fail 'second run made another budget backup'
+  [[ $(settings_value modelSettings claude-sonnet-5-5 autoCompactWindow) == 250000 ]] || fail 'settings lost on second run'
+  pass '--budget adds the plugin and merges settings with backup, idempotently'
+}
+
+scenario_budget_instruction_section_only_with_flag() {
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codex
+  run_install --budget --skip-codegraph >"$TEST_SANDBOX/i1.out"
+  local file
+  for file in "$TEST_HOME/.config/agentic-dev-setup/AGENTS.md" "$TEST_HOME/.codex/AGENTS.md"; do
+    assert_file_contains "$file" '## Model tiers and budget'
+    assert_file_contains "$file" 'claude-opus-4-8'
+    assert_file_contains "$file" 'claude-fable-5-2'
+    assert_file_contains "$file" 'claude-haiku-5-5'
+    assert_file_contains "$file" 'orchestrator-handoff add <name> <worktree-id>'
+    assert_file_contains "$file" 'the operator'
+    if grep -Fq 'I hit' "$file"; then fail 'owner voice left in tier section'; fi
+    if grep -Fq 'Opus 5.5 is reserved for level 1 orchestrators' "$file" && ! grep -Fq 'at **medium** effort' "$file"; then fail 'reviewer effort rule missing'; fi
+  done
+  assert_file_contains "$TEST_HOME/.claude/CLAUDE.md" '@'
+  if grep -Fq 'Model tiers and budget' "$TEST_HOME/.claude/CLAUDE.md"; then fail 'Claude file should import, not inline'; fi
+  run_install --skip-codegraph >"$TEST_SANDBOX/i2.out"
+  if grep -Fq 'Model tiers and budget' "$TEST_HOME/.config/agentic-dev-setup/AGENTS.md"; then fail 'section not removed on a run without --budget'; fi
+  new_sandbox
+  write_recording_mock codex
+  write_recording_mock claude
+  write_orca_mock
+  run_install --budget --skip-codegraph --skip-instructions >"$TEST_SANDBOX/i3.out"
+  assert_path_absent "$TEST_HOME/.config/agentic-dev-setup/AGENTS.md"
+  pass 'tier section is rendered only with --budget and --skip-instructions still wins'
+}
+
+scenario_budget_codex_only_gets_instructions_without_plugin() {
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codex
+  write_orca_mock
+  run_install --budget --codex-only --skip-codegraph >"$TEST_SANDBOX/c.out"
+  assert_log_lacks 'budget-guard'
+  assert_log_lacks 'orca '
+  assert_file_contains "$TEST_HOME/.codex/AGENTS.md" '## Model tiers and budget'
+  assert_path_absent "$TEST_HOME/.claude/settings.json"
+  assert_path_absent "$TEST_HOME/.config/agentic-dev-setup/bin"
+  pass '--budget with Codex only installs instructions and no plugin'
+}
+
+scenario_budget_shim_picks_highest_version_and_errors_without_one() {
+  new_sandbox
+  write_recording_mock claude
+  write_orca_mock
+  run_install --budget --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/s.out"
+  local shim="$TEST_HOME/.config/agentic-dev-setup/bin/orchestrator-handoff"
+  [[ -x $shim ]] || fail 'shim is not executable'
+  [[ $(head -n 1 "$shim") == '#!/bin/sh' ]] || fail 'shim is not POSIX sh'
+  if env HOME="$TEST_HOME" PATH=/usr/bin:/bin "$shim" check >"$TEST_SANDBOX/s.none.out" 2>"$TEST_SANDBOX/s.none.err"; then fail 'shim must fail with no plugin installed'; fi
+  assert_file_contains "$TEST_SANDBOX/s.none.err" 'budget-guard is not installed'
+  local version cache="$TEST_HOME/.claude/plugins/cache/doyled-it-skills/budget-guard"
+  mkdir -p "$TEST_SANDBOX/pybin"
+  printf '#!/bin/sh\nprintf "python3 %%s\\n" "$*"\n' >"$TEST_SANDBOX/pybin/python3"
+  chmod +x "$TEST_SANDBOX/pybin/python3"
+  for version in 1.2.0 1.10.0 1.9.3; do
+    mkdir -p "$cache/$version/skills/orca-housekeeping/scripts"
+    : >"$cache/$version/skills/orca-housekeeping/scripts/orchestrator_handoff.py"
+  done
+  [[ $(env HOME="$TEST_HOME" PATH="$TEST_SANDBOX/pybin:/usr/bin:/bin" "$shim" precheck x) == "python3 $cache/1.10.0/skills/orca-housekeeping/scripts/orchestrator_handoff.py precheck x" ]] || fail 'shim did not pick the highest version and pass arguments'
+  run_install --budget --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/s2.out"
+  [[ -x $shim ]] || fail 'shim lost on second run'
+  pass 'shim execs the highest installed version and fails clearly with none'
+}
+
+scenario_budget_orca_registers_and_upserts_monitor() {
+  new_sandbox
+  write_recording_mock claude
+  write_orca_mock
+  local dir="$TEST_HOME/.claude/orchestrator-handoff"
+  local shim="$TEST_HOME/.config/agentic-dev-setup/bin/orchestrator-handoff"
+  run_install --budget --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/o1.out"
+  [[ -d $dir ]] || fail 'monitor folder was not created'
+  assert_log_contains 'orca status --json'
+  assert_log_contains "orca repo add --path $dir --kind folder"
+  assert_log_contains 'orca automations create'
+  assert_log_contains 'arg4=<Orchestrator context monitor>'
+  assert_log_contains '<--trigger>'
+  assert_log_contains '<*/20 * * * *>'
+  assert_log_contains '<--provider> arg'
+  assert_log_contains '<--extra-agent-args=--model claude-haiku-5-5>'
+  assert_log_contains "<--workspace> arg"
+  assert_log_contains "<path:$dir>"
+  assert_log_contains '<--precheck-timeout>'
+  assert_log_contains '<90>'
+  assert_log_contains "${shim// /\\ } precheck"
+  assert_log_contains '/orchestrator-handoff auto --detach`'
+  assert_log_lacks '--reuse-session'
+  assert_log_lacks 'orca automations edit'
+  : >"$MOCK_LOG"
+  run_install --budget --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/o2.out"
+  assert_log_lacks 'orca repo add'
+  assert_log_lacks 'orca automations create'
+  assert_log_contains 'orca automations edit auto-1'
+  assert_log_contains '<--extra-agent-args=--model claude-haiku-5-5>'
+  new_sandbox
+  write_recording_mock claude
+  write_orca_mock
+  printf '[{"id":"r9","path":"%s"}]\n' "$TEST_HOME/.claude/orchestrator-handoff" >"$TEST_SANDBOX/orca-repos.json"
+  run_install --budget --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/o3.out"
+  assert_log_lacks 'orca repo add'
+  assert_log_contains 'orca automations create'
+  pass 'Orca repo is reused or added and the monitor automation is created, then edited in place'
+}
+
+scenario_budget_orca_absent_or_stopped_warns() {
+  new_sandbox
+  write_recording_mock claude
+  run_install --budget --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/n.out" 2>&1 || fail 'missing orca must not fail the install'
+  assert_file_contains "$TEST_SANDBOX/n.out" 'orca CLI not found'
+  assert_file_contains "$TEST_SANDBOX/n.out" 'Orchestrator context monitor'
+  new_sandbox
+  write_recording_mock claude
+  write_orca_mock
+  MOCK_ORCA_RUNNING=false run_install --budget --claude-only --skip-codegraph --skip-instructions >"$TEST_SANDBOX/r.out" 2>&1 || fail 'stopped orca must not fail the install'
+  assert_file_contains "$TEST_SANDBOX/r.out" 'Orca is not running'
+  assert_log_lacks 'orca repo add'
+  assert_log_lacks 'orca automations create'
+  pass 'absent or stopped Orca warns and does not fail'
+}
+
+scenario_budget_dry_run_changes_nothing() {
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codex
+  write_orca_mock
+  run_install --budget --dry-run >"$TEST_SANDBOX/d.out"
+  [[ ! -s $MOCK_LOG ]] || fail 'budget dry-run invoked an external command'
+  assert_path_absent "$TEST_HOME/.config/agentic-dev-setup"
+  assert_path_absent "$TEST_HOME/.claude"
+  assert_file_contains "$TEST_SANDBOX/d.out" 'Would add budget-guard'
+  assert_file_contains "$TEST_SANDBOX/d.out" 'Would merge budget settings'
+  assert_file_contains "$TEST_SANDBOX/d.out" 'Would add the Model tiers and budget section'
+  assert_file_contains "$TEST_SANDBOX/d.out" 'Would write the orchestrator-handoff shim'
+  assert_file_contains "$TEST_SANDBOX/d.out" 'Would register'
+  run_install --dry-run >"$TEST_SANDBOX/d2.out"
+  if grep -Fq budget "$TEST_SANDBOX/d2.out"; then fail 'plain dry-run mentions budget'; fi
+  pass '--dry-run --budget prints the plan and changes nothing'
+}
+
 scenario_core_install_is_native_reversible_and_idempotent
 scenario_missing_codex_warns_and_continues
 scenario_missing_codegraph_installs_known_good_package
@@ -1016,5 +1262,13 @@ scenario_explicit_index_initializes_then_syncs_path_with_spaces
 scenario_help_is_available
 scenario_codegraph_instruction_side_effects_are_reversible
 scenario_marketplace_and_plugin_failures_are_not_masked
+scenario_budget_off_changes_nothing
+scenario_budget_claude_plugin_and_settings
+scenario_budget_instruction_section_only_with_flag
+scenario_budget_codex_only_gets_instructions_without_plugin
+scenario_budget_shim_picks_highest_version_and_errors_without_one
+scenario_budget_orca_registers_and_upserts_monitor
+scenario_budget_orca_absent_or_stopped_warns
+scenario_budget_dry_run_changes_nothing
 
 printf '\nAll installer tests passed\n'

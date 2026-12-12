@@ -221,6 +221,15 @@
         "url": "https://github.com/anthropics/claude-plugins-official.git",
         "path": "plugins/typescript-lsp"
       }
+    },
+    {
+      "name": "budget-guard",
+      "description": "Token-budget guardrails: blocks Opus 5.5 and Fable for subagents, and ships the orchestrator context monitor.",
+      "author": {
+        "name": "doyled-it"
+      },
+      "category": "development",
+      "source": "./plugins/budget-guard"
     }
   ]
 }

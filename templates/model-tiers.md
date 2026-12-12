@@ -1,0 +1,15 @@
+## Model tiers and budget
+
+Cheap models do the token-heavy work; expensive models check it with short, focused reads. Always pass the model explicitly; never let a subagent or Orca worker inherit the session model.
+
+**Never use Fable** (`claude-fable-5-2`, alias `fable`) for anything: main session, orchestrator, subagent, Orca worker, or review. It burns through the operator's usage limit far too fast. The top tier is Opus 5.5 (`claude-opus-5-5`), and that overrides any older plan, memory note, issue or handoff that calls for Fable. If a session finds itself on Fable, it says so and asks the operator to run `/model claude-opus-5-5`.
+
+- **Orchestration levels** (the roadmap skill's levels reference): level 1, the project orchestrator the operator talks to, is Opus 5.5 at high effort. Level 2 epic leads are Sonnet 5.5 (`claude-sonnet-5-5`) at high effort, at most 2 per project at once unless the operator asks for more. Level 3 follows the tiers below.
+- **Implementers** (exploring, editing, running tests): Sonnet, effort medium. Haiku (`claude-haiku-5-5`) when the brief already holds the exact code or the change is mechanical. Escalate to Opus 4.8 only after a cheaper implementer is BLOCKED or a fix loop reaches round 4.
+- **Task reviewers**: Opus 4.8 (`claude-opus-4-8`) at **medium** effort, on a tight budget. Opus 5.5 is reserved for level 1 orchestrators; Opus 4.8 is good enough for review. Security, credential and privacy tasks keep high effort. Hand them a prepared diff package (lockfiles and binaries as stat only), the brief, and the report as files. Tell them to explore only what they need to verify a finding, run only targeted checks, and return findings only. Small mechanical diffs can be reviewed by Sonnet. The Agent tool's `opus` alias is Opus 5.5, and a hook blocks it (and `fable`) for subagents. Run an Opus 4.8 review as `claude -p --model claude-opus-4-8` with the prompt on stdin, or as an Orca worker launched with `--model claude-opus-4-8`.
+- **Scoped re-reviews** of a fix round: Sonnet, or Haiku for a one-file fix.
+- **Final whole-feature review**: Opus 4.8 (`claude-opus-4-8`) at high effort, once, on the packaged diffs.
+- **Context caps**: Sonnet sessions auto-compact at 250k (`modelSettings` in `~/.claude/settings.json`). A lead keeps its durable state in report files and the roadmap so a compaction loses nothing important.
+- **Subagent default**: `CLAUDE_CODE_SUBAGENT_MODEL` is `claude-sonnet-5-5` in `~/.claude/settings.json`, so a subagent call that forgets the model gets Sonnet. Still pass the model explicitly.
+- **Long orchestrators**: every level 1 orchestrator is registered with the orca-housekeeping context monitor (hands off past 250k tokens). Register new ones with `orchestrator-handoff add <name> <worktree-id>` at program kickoff. The installer puts that command at `~/.config/agentic-dev-setup/bin/orchestrator-handoff`.
+- **The controller session** is often the biggest spender: keep orchestration turns short, read worker reports from files instead of pasting them, prefer one batched check over many small polls, and suggest a fresh session when the context is long.

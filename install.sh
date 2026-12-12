@@ -25,6 +25,9 @@ SKIP_CODEGRAPH=false
 SKIP_INSTRUCTIONS=false
 ENABLE_MULTI_AGENT=true
 DRY_RUN=false
+BUDGET=false
+BUDGET_DIR="$HOME/.claude/orchestrator-handoff"
+SHIM_FILE="$CONFIG_ROOT/bin/orchestrator-handoff"
 SET_FAILURES=0
 SET_FAILED_IDS=''
 PLUGINS_OPTION=''
@@ -89,6 +92,8 @@ Options:
   --skip-codegraph     Do not install or configure CodeGraph
   --skip-instructions  Do not update global instruction files
   --no-multi-agent     Do not enable Codex multi-agent support
+  --budget             Opt in to token-budget guardrails: budget-guard plugin, Claude
+                       settings, model-tier instructions, and the Orca context monitor
   --dry-run            Report intended actions without making changes
   --index PATH         Initialize or sync a repository after setup; repeatable
   -h, --help           Show this help
@@ -133,6 +138,9 @@ parse_args() {
         ;;
       --dry-run)
         DRY_RUN=true
+        ;;
+      --budget)
+        BUDGET=true
         ;;
       --index)
         shift
@@ -209,6 +217,17 @@ describe_dry_run() {
   fi
   if [[ $INSTALL_CODEX == true && $ENABLE_MULTI_AGENT == true ]]; then
     say 'Would enable Codex multi-agent support'
+  fi
+  if [[ $BUDGET == true ]]; then
+    if [[ $INSTALL_CLAUDE == true ]]; then
+      say "Would add $BUDGET_PLUGIN to the Claude Code plugins"
+      say 'Would merge budget settings into ~/.claude/settings.json (subagent model, compaction window, orchestrator effort) after a backup'
+      say "Would write the orchestrator-handoff shim at $SHIM_FILE"
+      say "Would register $BUDGET_DIR in Orca and create or update the $BUDGET_MONITOR_NAME automation when Orca is running"
+    fi
+    if [[ $SKIP_INSTRUCTIONS == false ]]; then
+      say "Would add the Model tiers and budget section to the managed instructions for $targets"
+    fi
   fi
   for ((index_number = 0; index_number < INDEX_COUNT; index_number++)); do
     index_path=${INDEX_PATHS[$index_number]}
@@ -344,13 +363,19 @@ prepare_instructions() {
     printf '%s\n' "$END_MARKER"
   } >"$claude_block"
 
+  cat -- "$ROOT/AGENTS.md" >"$WORK_DIR/instructions.source"
+  if [[ $BUDGET == true ]]; then
+    printf '\n' >>"$WORK_DIR/instructions.source"
+    cat -- "$ROOT/templates/model-tiers.md" >>"$WORK_DIR/instructions.source"
+  fi
+
   {
     printf '%s\n' "$BEGIN_MARKER"
-    cat -- "$ROOT/AGENTS.md"
+    cat -- "$WORK_DIR/instructions.source"
     printf '%s\n' "$END_MARKER"
   } >"$codex_block"
 
-  cp -- "$ROOT/AGENTS.md" "$WORK_DIR/canonical.desired"
+  cp -- "$WORK_DIR/instructions.source" "$WORK_DIR/canonical.desired"
   if [[ $INSTALL_CLAUDE == true ]]; then
     without_codegraph_guidance "$CLAUDE_FILE" "$WORK_DIR/claude.base"
     render_managed_file "$WORK_DIR/claude.base" "$claude_block" "$WORK_DIR/claude.desired"
@@ -551,6 +576,7 @@ JS
 resolve_plugin_set() {
   local host=$1
   local output=$2
+  shift 2
   local root
   local script
   local errors="$WORK_DIR/$host-plugin-set.err"
@@ -561,7 +587,7 @@ resolve_plugin_set() {
     warn "plugin-set.cjs is missing from the $host marketplace at $root"
     return 2
   fi
-  if ! node "$script" "${PLUGIN_ROOTS[@]}" >"$output" 2>"$errors"; then
+  if ! node "$script" "$@" >"$output" 2>"$errors"; then
     die "$(cat "$errors")"
   fi
 }
@@ -689,15 +715,19 @@ install_claude_core() {
   local set_file="$WORK_DIR/claude-set.txt"
   local plugin
   local resolved=true
+  local roots=("${PLUGIN_ROOTS[@]}")
   if ! command -v claude >/dev/null 2>&1; then
     warn 'Claude Code CLI not found; skipped Claude plugin installation'
     return
   fi
 
-  say "Installing doyled-it plugins in Claude Code: ${PLUGIN_ROOTS[*]}"
+  if [[ $BUDGET == true ]]; then
+    roots+=("$BUDGET_PLUGIN")
+  fi
+  say "Installing doyled-it plugins in Claude Code: ${roots[*]}"
   claude_marketplace "$WORKFLOW_MARKETPLACE" "$WORKFLOW_MARKETPLACE_NAME"
-  resolve_plugin_set claude "$set_file" || resolved=false
-  for plugin in "${PLUGIN_ROOTS[@]}"; do
+  resolve_plugin_set claude "$set_file" "${roots[@]}" || resolved=false
+  for plugin in "${roots[@]}"; do
     if ! claude plugin install "$plugin@$WORKFLOW_MARKETPLACE_NAME" -y >/dev/null; then
       warn "could not install $plugin@$WORKFLOW_MARKETPLACE_NAME for Claude Code"
       record_set_failure "$plugin@$WORKFLOW_MARKETPLACE_NAME"
@@ -708,6 +738,186 @@ install_claude_core() {
     warn_old_marketplace_duplicates claude "$set_file"
   fi
   enable_claude_autoupdate
+  if [[ $BUDGET == true ]]; then
+    apply_budget_settings
+    write_budget_shim
+    setup_budget_monitor
+  fi
+}
+
+# Merge the budget keys into Claude's settings.json. Never touches "model".
+apply_budget_settings() {
+  local file="$HOME/.claude/settings.json"
+  local stamp
+  local backup_dir
+  local outcome
+  stamp=$(date -u '+%Y%m%dT%H%M%SZ')
+  backup_dir="$CONFIG_ROOT/settings-backups/$stamp-$$-budget"
+  if ! outcome=$(node - "$file" "$backup_dir" "$BUDGET_SUBAGENT_MODEL" "$BUDGET_COMPACT_MODEL" "$BUDGET_COMPACT_WINDOW" "$BUDGET_ORCHESTRATOR_MODEL" "$BUDGET_ORCHESTRATOR_EFFORT" <<'JS'
+const fs = require('node:fs');
+const path = require('node:path');
+const [file, backupDir, subagent, compactModel, window, orchestrator, effort] = process.argv.slice(2);
+const fail = (message) => { process.stderr.write(`${message}\n`); process.exit(1); };
+let target = file;
+try {
+  target = fs.realpathSync(file);
+} catch {
+  let link = null;
+  try { link = fs.lstatSync(file); } catch { /* absent: created below */ }
+  if (link?.isSymbolicLink()) fail(`${file} is a dangling symlink; fix or remove it and rerun`);
+}
+let stat = null;
+try { stat = fs.statSync(target); } catch { /* absent: created below */ }
+if (stat && !stat.isFile()) fail(`${file} must resolve to a regular file`);
+let settings = {};
+if (stat) {
+  try { settings = JSON.parse(fs.readFileSync(target, 'utf8')); } catch { fail(`${file} is not valid JSON; fix it and rerun`); }
+}
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const slot = (parent, key) => {
+  if (parent[key] === undefined) parent[key] = {};
+  if (!isObject(parent[key])) fail(`${file}: ${key} is not an object; fix it and rerun`);
+  return parent[key];
+};
+const before = JSON.stringify(settings);
+slot(settings, 'env').CLAUDE_CODE_SUBAGENT_MODEL = subagent;
+const models = slot(settings, 'modelSettings');
+slot(models, compactModel).autoCompactWindow = Number(window);
+slot(models, orchestrator).effortLevel = effort;
+if (JSON.stringify(settings) === before) { console.log('current'); process.exit(0); }
+if (stat) {
+  fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+  fs.copyFileSync(target, path.join(backupDir, 'settings.json'));
+  fs.chmodSync(path.join(backupDir, 'settings.json'), 0o600);
+} else {
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+}
+const temp = `${target}.agentic-dev-setup.${process.pid}.tmp`;
+try {
+  fs.writeFileSync(temp, `${JSON.stringify(settings, null, 2)}\n`, { mode: stat ? stat.mode & 0o777 : 0o600 });
+  fs.renameSync(temp, target);
+} finally {
+  fs.rmSync(temp, { force: true });
+}
+console.log('changed');
+JS
+  ); then
+    die 'could not merge the budget settings into Claude Code settings.json'
+  fi
+  if [[ $outcome == changed ]]; then
+    say "Merged budget settings into Claude Code (settings backup: $backup_dir)"
+  else
+    say 'Budget settings already current'
+  fi
+}
+
+# POSIX sh shim that runs the newest installed budget-guard orchestrator-handoff.
+write_budget_shim() {
+  local desired="$WORK_DIR/orchestrator-handoff.shim"
+  cat >"$desired" <<SHIM
+#!/bin/sh
+# Managed by agentic-dev-setup (--budget). Runs the newest installed budget-guard orchestrator_handoff.py.
+base="\${HOME}/.claude/plugins/cache/$WORKFLOW_MARKETPLACE_NAME/$BUDGET_PLUGIN"
+newest=\$(
+  for dir in "\$base"/*; do
+    [ -f "\$dir/skills/orca-housekeeping/scripts/orchestrator_handoff.py" ] && printf '%s\\n' "\${dir##*/}"
+  done | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1
+)
+if [ -z "\$newest" ]; then
+  printf 'orchestrator-handoff: $BUDGET_PLUGIN is not installed under %s; run agentic-dev-setup install.sh --budget\\n' "\$base" >&2
+  exit 1
+fi
+exec python3 "\$base/\$newest/skills/orca-housekeeping/scripts/orchestrator_handoff.py" "\$@"
+SHIM
+  if [[ -f $SHIM_FILE && -x $SHIM_FILE ]] && cmp -s -- "$desired" "$SHIM_FILE"; then
+    say 'orchestrator-handoff shim already current'
+    return
+  fi
+  mkdir -p -- "$(dirname "$SHIM_FILE")"
+  cp -- "$desired" "$SHIM_FILE"
+  chmod 0755 "$SHIM_FILE"
+  say "Wrote the orchestrator-handoff shim: $SHIM_FILE"
+}
+
+# Print "yes" when the Orca JSON on stdin lists a repo at one of the given paths.
+orca_has_repo() {
+  node -e '
+const data = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+const paths = new Set(process.argv.slice(1));
+console.log((data.result?.repos ?? []).some((repo) => paths.has(repo.path)) ? "yes" : "no");
+' "$@"
+}
+
+# Print the id of the automation with this name, or nothing.
+orca_automation_id() {
+  node -e '
+const data = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+const found = (data.result?.automations ?? []).find((item) => item.name === process.argv[1]);
+if (found) console.log(found.id);
+' "$1"
+}
+
+setup_budget_monitor() {
+  local status_file="$WORK_DIR/orca-status.json"
+  local list_file="$WORK_DIR/orca-list.json"
+  local physical
+  local precheck
+  local prompt
+  local automation_id
+  local manual="register $BUDGET_DIR with 'orca repo add --path $BUDGET_DIR --kind folder' and add the $BUDGET_MONITOR_NAME automation (see README)"
+  if ! command -v orca >/dev/null 2>&1; then
+    warn "orca CLI not found; skipped the $BUDGET_MONITOR_NAME. To set it up, $manual."
+    return
+  fi
+  if ! orca status --json >"$status_file" 2>/dev/null || ! node -e '
+const data = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+process.exit(data.result?.app?.running === true ? 0 : 1);
+' "$status_file" 2>/dev/null; then
+    warn "Orca is not running; skipped the $BUDGET_MONITOR_NAME. Start Orca and rerun with --budget, or $manual."
+    return
+  fi
+  mkdir -p -- "$BUDGET_DIR"
+  physical=$(cd "$BUDGET_DIR" && pwd -P)
+  if ! orca repo list --json >"$list_file" 2>/dev/null; then
+    warn "could not list Orca repos; skipped the $BUDGET_MONITOR_NAME. To set it up, $manual."
+    return
+  fi
+  if [[ $(orca_has_repo "$BUDGET_DIR" "$physical" <"$list_file") == no ]]; then
+    if ! orca repo add --path "$BUDGET_DIR" --kind folder --json >/dev/null; then
+      warn "could not register $BUDGET_DIR in Orca; skipped the $BUDGET_MONITOR_NAME. To set it up, $manual."
+      return
+    fi
+    say "Registered $BUDGET_DIR in Orca"
+  fi
+  printf -v precheck '%q precheck' "$SHIM_FILE"
+  # shellcheck disable=SC2016  # the backticks are literal prompt text
+  printf -v prompt 'Run `%q auto --detach` and report what it prints, then stop.' "$SHIM_FILE"
+  if ! orca automations list --json >"$list_file" 2>/dev/null; then
+    warn "could not list Orca automations; skipped the $BUDGET_MONITOR_NAME. To set it up, $manual."
+    return
+  fi
+  automation_id=$(orca_automation_id "$BUDGET_MONITOR_NAME" <"$list_file")
+  local args=(
+    --prompt "$prompt"
+    --trigger "$BUDGET_MONITOR_SCHEDULE"
+    --provider claude
+    "--extra-agent-args=--model $BUDGET_MONITOR_MODEL"
+    --workspace "path:$BUDGET_DIR"
+    --precheck "$precheck"
+    --precheck-timeout "$BUDGET_MONITOR_PRECHECK_TIMEOUT"
+    --json
+  )
+  if [[ -n $automation_id ]]; then
+    if orca automations edit "$automation_id" "${args[@]}" >/dev/null; then
+      say "Updated the $BUDGET_MONITOR_NAME automation in Orca"
+    else
+      warn "could not update the $BUDGET_MONITOR_NAME automation in Orca"
+    fi
+  elif orca automations create --name "$BUDGET_MONITOR_NAME" "${args[@]}" >/dev/null; then
+    say "Created the $BUDGET_MONITOR_NAME automation in Orca"
+  else
+    warn "could not create the $BUDGET_MONITOR_NAME automation in Orca"
+  fi
 }
 
 install_codex_core() {
@@ -720,7 +930,7 @@ install_codex_core() {
 
   say "Installing doyled-it plugins in Codex: ${PLUGIN_ROOTS[*]}"
   codex_marketplace "$WORKFLOW_MARKETPLACE" "$WORKFLOW_MARKETPLACE_NAME"
-  resolve_plugin_set codex "$set_file" || die 'cannot expand the plugin set for Codex without plugin-set.cjs'
+  resolve_plugin_set codex "$set_file" "${PLUGIN_ROOTS[@]}" || die 'cannot expand the plugin set for Codex without plugin-set.cjs'
   # Codex ignores plugin dependencies, so every id of the expanded set is added here.
   while IFS= read -r id; do
     [[ -n $id ]] || continue
