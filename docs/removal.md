@@ -48,9 +48,9 @@ Every selector ends in `@doyled-it-skills`. Print the exact set with `node scrip
 
 Copies from earlier setups use other marketplace names, for example `superpowers@superpowers-marketplace` and `PLUGIN@claude-plugins-official`. They install separately from the doyled-it copies, so the installer warns about them. Rerun it with `--remove-legacy` to remove them, or use the commands above.
 
-`--remove-legacy` acts per agent, and only after that agent's doyled-it set is installed and verified. It removes each duplicate copy from `superpowers-marketplace`, `claude-plugins-official` and `earthtojake`, and the old `frontend-design` and `skill-creator` plugins when `interface-craft` and `skill-craft` are installed. It leaves every other plugin from those marketplaces alone, removes `superpowers-marketplace` and `earthtojake` only when this run removed a plugin from them and nothing installed still comes from them, and never removes `claude-plugins-official`. On Claude Code only user-scope copies count and are removed. A disabled legacy duplicate is neither warned about nor removed; remove it yourself with the commands above. A failed uninstall or marketplace removal is a warning, keeps that plugin's marketplace, and the run still exits 0. A plugin list that does not answer within `AGENTIC_CLI_TIMEOUT` seconds skips removal for that agent with a warning.
+In native mode, `--remove-legacy` acts per agent, and only after that agent's doyled-it set is installed and verified. It removes each duplicate copy from `superpowers-marketplace`, `claude-plugins-official` and `earthtojake`, and the old `frontend-design` and `skill-creator` plugins when `interface-craft` and `skill-craft` are installed. It leaves every other plugin from those marketplaces alone, removes `superpowers-marketplace` and `earthtojake` only when this run removed a plugin from them and nothing installed still comes from them, and never removes `claude-plugins-official`. On Claude Code only user-scope copies count and are removed. A disabled legacy duplicate is neither warned about nor removed; remove it yourself with the commands above. A failed uninstall or marketplace removal is a warning, keeps that plugin's marketplace, and the run still exits 0. A plugin list that does not answer within `AGENTIC_CLI_TIMEOUT` seconds skips removal for that agent with a warning.
 
-Full setup already retires the old `context7` and `playwright` official plugins from selected agents, plus `claude-security` from Codex. Removing the current setup does not reinstall those retired plugins.
+Full native setup retires the old `context7` and `playwright` official plugins from selected agents, plus `claude-security` from Codex. Removing the current setup does not reinstall those retired plugins.
 
 After removing plugins that depend on a marketplace, remove the marketplace entry only if this setup added it and no other plugin needs it:
 
@@ -60,6 +60,14 @@ codex plugin marketplace remove MARKETPLACE
 ```
 
 The marketplace this installer adds is `doyled-it-skills`. Older setups also added `superpowers-marketplace` and `claude-plugins-official`. Remove a plugin before its marketplace: Codex keeps a removed marketplace's plugin configuration and cache.
+
+## Plugins managed by knacksack
+
+After `./install.sh --use-ks`, run `ks list -g` to inspect the managed plugins. Run `ks remove -g PLUGIN` to remove a root and any dependencies that are no longer needed by another root.
+
+In this mode the installer delegates migration to `ks adopt -g`. It selects matching user-scope native copies of the requested roots and their dependencies in `doyled-it-skills` and the recognized older marketplaces. Knacksack checks sources and verifies the managed copy before removing a native copy. It leaves marketplace registrations in place and reports copies it cannot adopt. An adopted dependency can become a direct root in the global manifest.
+
+Review the command printed by a noninteractive install, or preview a particular copy with `ks adopt -g --dry-run PLUGIN@MARKETPLACE`. For remaining native copies or retired plugins, use the native removal commands above.
 
 ## Remove full runtimes
 

@@ -26,6 +26,8 @@ SKIP_INSTRUCTIONS=false
 ENABLE_MULTI_AGENT=true
 DRY_RUN=false
 REMOVE_LEGACY=false
+USE_KS=false
+ADOPT_YES=false
 SET_FAILURES=0
 SET_FAILED_IDS=''
 PLUGINS_OPTION=''
@@ -91,6 +93,8 @@ Options:
   --skip-instructions  Do not update global instruction files
   --no-multi-agent     Do not enable Codex multi-agent support
   --remove-legacy      Remove copies of the set from older marketplaces, and the plugins it replaces
+  --use-ks             Manage doyled-it plugins globally through knacksack
+  --yes                Confirm knacksack adoption in --use-ks mode
   --dry-run            Report intended actions without making changes
   --index PATH         Initialize or sync a repository after setup; repeatable
   -h, --help           Show this help
@@ -136,6 +140,12 @@ parse_args() {
       --remove-legacy)
         REMOVE_LEGACY=true
         ;;
+      --use-ks)
+        USE_KS=true
+        ;;
+      --yes)
+        ADOPT_YES=true
+        ;;
       --dry-run)
         DRY_RUN=true
         ;;
@@ -158,6 +168,9 @@ parse_args() {
 
   if [[ $SKIP_CODEGRAPH == true && $INDEX_COUNT -gt 0 ]]; then
     die '--skip-codegraph cannot be combined with --index'
+  fi
+  if [[ $ADOPT_YES == true && $USE_KS == false ]]; then
+    die '--yes requires --use-ks'
   fi
   if [[ -n $PLUGINS_OPTION ]]; then
     IFS=',' read -r -a PLUGIN_ROOTS <<<"${PLUGINS_OPTION// /}"
@@ -189,6 +202,32 @@ describe_dry_run() {
     targets='Codex'
   fi
 
+  if [[ $USE_KS == true ]]; then
+    install_ks_plugins
+  else
+    describe_native_plugins "$targets"
+  fi
+  if [[ $FULL_INSTALL == true ]]; then
+    say 'Would download language servers, Playwright MCP, Chromium, and missing Python/GitHub CLI helpers'
+    say 'Would verify LSP handshakes and browser navigation; Claude Security is Claude-only'
+  fi
+  if [[ $SKIP_CODEGRAPH == false ]]; then
+    say 'Would install and configure CodeGraph'
+  fi
+  if [[ $SKIP_INSTRUCTIONS == false ]]; then
+    say "Would update managed global instructions for $targets"
+  fi
+  if [[ $INSTALL_CODEX == true && $ENABLE_MULTI_AGENT == true ]]; then
+    say 'Would enable Codex multi-agent support'
+  fi
+  for ((index_number = 0; index_number < INDEX_COUNT; index_number++)); do
+    index_path=${INDEX_PATHS[$index_number]}
+    say "Would initialize or sync the CodeGraph index at $index_path"
+  done
+}
+
+describe_native_plugins() {
+  local targets=$1
   say "Would add only the $WORKFLOW_MARKETPLACE_NAME marketplace for $targets"
   if [[ -n $PLUGINS_OPTION ]]; then
     say "Would install the selected plugins (${PLUGIN_ROOTS[*]}) and their dependencies for $targets"
@@ -206,22 +245,7 @@ describe_dry_run() {
   fi
   if [[ $FULL_INSTALL == true ]]; then
     say 'Would remove retired Context7 and thin Playwright plugins for selected agents'
-    say 'Would download language servers, Playwright MCP, Chromium, and missing Python/GitHub CLI helpers'
-    say 'Would verify LSP handshakes and browser navigation; Claude Security is Claude-only'
   fi
-  if [[ $SKIP_CODEGRAPH == false ]]; then
-    say 'Would install and configure CodeGraph'
-  fi
-  if [[ $SKIP_INSTRUCTIONS == false ]]; then
-    say "Would update managed global instructions for $targets"
-  fi
-  if [[ $INSTALL_CODEX == true && $ENABLE_MULTI_AGENT == true ]]; then
-    say 'Would enable Codex multi-agent support'
-  fi
-  for ((index_number = 0; index_number < INDEX_COUNT; index_number++)); do
-    index_path=${INDEX_PATHS[$index_number]}
-    say "Would initialize or sync the CodeGraph index at $index_path"
-  done
 }
 
 managed_block_count() {
@@ -726,6 +750,140 @@ record_set_failure() {
   SET_FAILED_IDS="$SET_FAILED_IDS $1"
 }
 
+format_command() {
+  local command
+  printf -v command '%q ' "$@"
+  printf '%s' "${command% }"
+}
+
+run_ks() {
+  local label=$1
+  local status
+  shift
+  if [[ $DRY_RUN == true ]]; then
+    say "Would run $(format_command ks "$@")"
+    return 0
+  fi
+  if ks "$@"; then return 0; else status=$?; fi
+  case $status in
+    2) die "ks usage error (installer bug): $(format_command ks "$@")" ;;
+    4) return 4 ;;
+    *)
+      warn "ks ${1} failed for $label (exit $status)"
+      record_set_failure "$label"
+      return "$status"
+      ;;
+  esac
+}
+
+ks_native_ids() {
+  local host=$1
+  local inventory="$WORK_DIR/$host-ks-inventory.json"
+  command -v "$host" >/dev/null 2>&1 || return 0
+  if ! run_with_timeout "$inventory" "$host" plugin list --json; then
+    warn "could not read the $host plugin list for adoption"
+    record_set_failure "$host native inventory"
+    return 0
+  fi
+  if ! node - "$inventory" "$host" "$WORKFLOW_MARKETPLACE_NAME $LEGACY_MARKETPLACE_NAMES" <<'JS'
+const fs = require('node:fs');
+const [file, host, marketplaces] = process.argv.slice(2);
+const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+const ids = host === 'claude' ?
+  data.filter(item => item.scope === undefined || item.scope === 'user').map(item => item.id) :
+  data.installed.filter(item => item.installed).map(item => item.pluginId);
+const allowed = new Set(marketplaces.split(' '));
+for (const id of ids) {
+  if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_-]*@[a-z0-9][a-z0-9_-]*$/.test(id)) continue;
+  if (allowed.has(id.split('@')[1])) console.log(id);
+}
+JS
+  then
+    warn "could not parse the $host plugin list for adoption"
+    record_set_failure "$host native inventory"
+  fi
+}
+
+adopt_ks_plugins() {
+  local native_ids="$WORK_DIR/ks-native-ids"
+  local tree="$WORK_DIR/ks-tree.json"
+  local matches="$WORK_DIR/ks-adopt-ids"
+  local id
+  : >"$native_ids"
+  if [[ $INSTALL_CLAUDE == true ]]; then ks_native_ids claude >>"$native_ids"; fi
+  if [[ $INSTALL_CODEX == true ]]; then ks_native_ids codex >>"$native_ids"; fi
+  [[ -s $native_ids ]] || return 0
+
+  if ! run_ks 'ks tree' tree -g --json >"$tree"; then return 0; fi
+  if ! node - "$tree" "$native_ids" "${PLUGIN_ROOTS[@]}" >"$matches" <<'JS'
+const fs = require('node:fs');
+const [treeFile, idsFile, ...roots] = process.argv.slice(2);
+const { packages } = JSON.parse(fs.readFileSync(treeFile, 'utf8'));
+const childrenByKey = new Map();
+const key = node => JSON.stringify([node.name, node.source]);
+function index(nodes) {
+  for (const node of nodes) {
+    if (node.repeated) continue;
+    childrenByKey.set(key(node), node.children);
+    index(node.children);
+  }
+}
+index(packages);
+const visited = new Set();
+const selectedNames = new Set();
+function select(node) {
+  const id = key(node);
+  if (visited.has(id)) return;
+  visited.add(id);
+  selectedNames.add(node.name);
+  (childrenByKey.get(id) ?? []).forEach(select);
+}
+packages.filter(node => roots.includes(node.name)).forEach(select);
+const ids = new Set(fs.readFileSync(idsFile, 'utf8').trim().split('\n'));
+for (const id of [...ids].sort()) {
+  if (selectedNames.has(id.split('@')[0])) console.log(id);
+}
+JS
+  then
+    warn 'could not read the ks dependency tree for adoption'
+    record_set_failure 'ks tree'
+    return 0
+  fi
+  [[ -s $matches ]] || return 0
+
+  set -- adopt -g "$@"
+  if [[ $ADOPT_YES == true ]]; then set -- "$@" --yes; fi
+  while IFS= read -r id; do set -- "$@" "$id"; done <"$matches"
+  if [[ $ADOPT_YES == true || ( -t 0 && -t 2 ) ]]; then
+    run_ks 'ks adopt' "$@" || :
+  else
+    say "Native copies found. Run this command in a terminal to review and adopt them: $(format_command ks "$@")"
+  fi
+}
+
+install_ks_plugins() {
+  local marketplace="$WORKFLOW_MARKETPLACE_NAME=https://github.com/$WORKFLOW_MARKETPLACE.git"
+  local root
+  local failures_before=$SET_FAILURES
+  set --
+  if [[ $CLAUDE_EXPLICIT == true ]]; then set -- --agent claude; fi
+  if [[ $CODEX_EXPLICIT == true ]]; then set -- --agent codex; fi
+
+  for root in "${PLUGIN_ROOTS[@]}"; do
+    run_ks "$root" add -g --marketplace "$marketplace" "$@" "$root" || :
+  done
+  run_ks 'ks sync' sync -g "$@" || :
+  local failures_after_sync=$SET_FAILURES
+  run_ks 'ks doctor' doctor -g || :
+
+  if [[ $DRY_RUN == true ]]; then
+    if [[ $ADOPT_YES == true ]]; then set -- "$@" --yes; fi
+    say "Would check for matching native copies and offer $(format_command ks adopt -g "$@") with their plugin keys"
+  elif ((failures_after_sync == failures_before)); then
+    adopt_ks_plugins "$@"
+  fi
+}
+
 verify_claude_set() {
   local expected=$1
   local inventory="$WORK_DIR/claude-installed.json"
@@ -1203,6 +1361,9 @@ index_repositories() {
 }
 
 parse_args "$@"
+if [[ $USE_KS == true ]] && ! command -v ks >/dev/null 2>&1; then
+  die 'ks is required by --use-ks. Install it with: cargo install --git https://github.com/doyled-it/knacksack.git --locked knacksack'
+fi
 if [[ $DRY_RUN == true ]]; then
   describe_dry_run
   exit 0
@@ -1219,17 +1380,24 @@ fi
 if [[ $SKIP_INSTRUCTIONS == false ]]; then
   prepare_instructions
 fi
-if [[ $INSTALL_CLAUDE == true ]]; then
-  if [[ $FULL_INSTALL == true ]] && command -v claude >/dev/null 2>&1; then
-    retire_full_plugins claude
+if [[ $USE_KS == true ]]; then
+  install_ks_plugins
+  if [[ $INSTALL_CODEX == true && $ENABLE_MULTI_AGENT == true ]] && command -v codex >/dev/null 2>&1; then
+    codex features enable multi_agent >/dev/null
   fi
-  install_claude_core
-fi
-if [[ $INSTALL_CODEX == true ]]; then
-  if [[ $FULL_INSTALL == true ]] && command -v codex >/dev/null 2>&1; then
-    retire_full_plugins codex
+else
+  if [[ $INSTALL_CLAUDE == true ]]; then
+    if [[ $FULL_INSTALL == true ]] && command -v claude >/dev/null 2>&1; then
+      retire_full_plugins claude
+    fi
+    install_claude_core
   fi
-  install_codex_core
+  if [[ $INSTALL_CODEX == true ]]; then
+    if [[ $FULL_INSTALL == true ]] && command -v codex >/dev/null 2>&1; then
+      retire_full_plugins codex
+    fi
+    install_codex_core
+  fi
 fi
 if [[ $FULL_INSTALL == true ]]; then
   runtime_targets=()
