@@ -1362,7 +1362,7 @@ index_repositories() {
 
 parse_args "$@"
 if [[ $USE_KS == true ]] && ! command -v ks >/dev/null 2>&1; then
-  die 'ks is required by --use-ks. Install it with: cargo install --git https://github.com/doyled-it/knacksack.git --locked knacksack'
+  die 'ks is required by --use-ks. Install it with: cargo install --git https://github.com/doyled-it/knacksack --locked knacksack'
 fi
 if [[ $DRY_RUN == true ]]; then
   describe_dry_run

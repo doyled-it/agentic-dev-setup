@@ -1690,7 +1690,7 @@ scenario_ks_exit_codes() {
   mv "$TEST_BIN/ks" "$TEST_BIN/unused-ks"
   if run_ks_install >"$TEST_SANDBOX/out" 2>&1; then fail 'missing ks must fail setup'; fi
   assert_file_contains "$TEST_SANDBOX/out" 'ks is required by --use-ks'
-  assert_file_contains "$TEST_SANDBOX/out" 'cargo install --git https://github.com/doyled-it/knacksack.git --locked knacksack'
+  assert_file_contains "$TEST_SANDBOX/out" 'cargo install --git https://github.com/doyled-it/knacksack --locked knacksack'
   [[ ! -s $MOCK_LOG ]] || fail 'missing ks should fail before agent commands'
   pass 'missing ks prints one install command before any agent changes'
 }

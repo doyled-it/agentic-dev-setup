@@ -43,9 +43,11 @@ For programs spanning several issues, workers, or sessions, the instructions rou
 Install `ks` and make sure it is on `PATH`. With a Rust toolchain installed, run:
 
 ```bash
-cargo install --git https://github.com/doyled-it/knacksack.git --locked knacksack
+cargo install --git https://github.com/doyled-it/knacksack --locked knacksack
 ./install.sh --use-ks
 ```
+
+This installs `ks` from the GitHub repository. After the 0.1.0 release this changes to Homebrew or the release binary.
 
 The installer adds the same plugin roots to knacksack's global manifest, then runs `ks sync -g` and `ks doctor -g`. `--full` still sets up the runtimes, and `--plugins LIST` replaces the default roots. `--dry-run` prints the knacksack commands without executing them.
 
