@@ -259,19 +259,25 @@ managed_block_count() {
     return
   fi
   [[ -f $file && ! -L $file ]] || die "$file must be a regular file"
+  # A file may repeat the block (another installer appended its own copy). Accept
+  # repeats only when every block is balanced, unnested and identical to the first.
   if ! count_output=$(awk -v begin="$begin_marker" -v end="$end_marker" '
-    BEGIN { state=0; count=0; invalid=0 }
+    BEGIN { state=0; count=0; invalid=0; first=""; body="" }
     $0 == begin {
-      if (state != 0 || count != 0) invalid=1
+      if (state != 0) invalid=1
       state=1
       count++
+      body=""
       next
     }
     $0 == end {
       if (state != 1) invalid=1
-      state=2
+      else if (count == 1) first=body
+      else if (body != first) invalid=1
+      state=0
       next
     }
+    state == 1 { body = body $0 "\n" }
     END {
       if (state == 1 || invalid) exit 2
       print count
@@ -309,7 +315,7 @@ without_codegraph_guidance() {
   local output=$2
   local count
   if ! count=$(managed_block_count "$target" '<!-- CODEGRAPH_START -->' '<!-- CODEGRAPH_END -->'); then
-    die "$target contains malformed CodeGraph instruction markers"
+    die "$target contains malformed CodeGraph instruction markers, or repeated blocks that differ"
   fi
   if [[ ! -e $target ]]; then
     : >"$output"
@@ -331,7 +337,7 @@ render_managed_file() {
   local block_count
 
   if ! block_count=$(managed_block_count "$target"); then
-    die "$target contains malformed or duplicate agentic-dev-setup markers"
+    die "$target contains malformed agentic-dev-setup markers, or repeated blocks that differ"
   fi
 
   if [[ $block_count == 0 ]]; then
@@ -352,7 +358,7 @@ render_managed_file() {
       while ((getline line < block) > 0) print line
       close(block)
     }
-    $0 == begin { emit_block(); skipping=1; next }
+    $0 == begin { if (!emitted) emit_block(); emitted=1; skipping=1; next }
     $0 == end { skipping=0; next }
     !skipping { print }
   ' "$target" >"$output"

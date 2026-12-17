@@ -568,6 +568,105 @@ scenario_malformed_markers_fail_without_changes() {
   pass 'malformed markers fail without changes'
 }
 
+count_lines() {
+  local file=$1
+  local line=$2
+  grep -Fxc -- "$line" "$file" || true
+}
+
+scenario_identical_repeated_blocks_collapse_to_one() {
+  local claude_file codex_file
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codex
+  write_recording_mock codegraph
+  write_npm_mock
+  claude_file="$TEST_HOME/.claude/CLAUDE.md"
+  codex_file="$TEST_HOME/.codex/AGENTS.md"
+  mkdir -p "$(dirname "$claude_file")" "$(dirname "$codex_file")"
+  printf '%s\n' 'Before' '<!-- BEGIN agentic-dev-setup -->' 'old text' '<!-- END agentic-dev-setup -->' \
+    'Between' '<!-- BEGIN agentic-dev-setup -->' 'old text' '<!-- END agentic-dev-setup -->' 'After' >"$claude_file"
+  printf '%s\n' 'Codex before' '<!-- CODEGRAPH_START -->' 'same guidance' '<!-- CODEGRAPH_END -->' \
+    '<!-- CODEGRAPH_START -->' 'same guidance' '<!-- CODEGRAPH_END -->' 'Codex after' \
+    '<!-- BEGIN agentic-dev-setup -->' 'old' '<!-- END agentic-dev-setup -->' \
+    '<!-- BEGIN agentic-dev-setup -->' 'old' '<!-- END agentic-dev-setup -->' >"$codex_file"
+
+  run_install >"$TEST_SANDBOX/install.out" 2>&1 || { cat "$TEST_SANDBOX/install.out" >&2; fail 'identical repeated managed blocks should install'; }
+  [[ $(count_lines "$claude_file" '<!-- BEGIN agentic-dev-setup -->') == 1 ]] || fail 'Claude file should hold one managed block'
+  [[ $(count_lines "$claude_file" '<!-- END agentic-dev-setup -->') == 1 ]] || fail 'Claude file should hold one managed end marker'
+  assert_file_contains "$claude_file" 'Before'
+  assert_file_contains "$claude_file" 'Between'
+  assert_file_contains "$claude_file" 'After'
+  if grep -Fq 'old text' "$claude_file"; then fail 'collapsed block kept stale content'; fi
+  [[ $(count_lines "$codex_file" '<!-- BEGIN agentic-dev-setup -->') == 1 ]] || fail 'Codex file should hold one managed block'
+  if grep -Fq 'CODEGRAPH' "$codex_file"; then fail 'repeated identical CodeGraph blocks should be removed as one'; fi
+  assert_file_contains "$codex_file" 'Codex before'
+  assert_file_contains "$codex_file" 'Codex after'
+
+  cp "$claude_file" "$TEST_SANDBOX/claude.once"
+  cp "$codex_file" "$TEST_SANDBOX/codex.once"
+  run_install >"$TEST_SANDBOX/again.out" 2>&1 || fail 'a second run after collapsing should succeed'
+  cmp -s "$claude_file" "$TEST_SANDBOX/claude.once" || fail 'a second run changed the collapsed Claude file'
+  cmp -s "$codex_file" "$TEST_SANDBOX/codex.once" || fail 'a second run changed the collapsed Codex file'
+  pass 'identical repeated managed blocks collapse to one'
+}
+
+assert_repeated_blocks_refused() {
+  local label=$1
+  local target=$2
+  shift 2
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codex
+  write_recording_mock codegraph
+  write_npm_mock
+  mkdir -p "$(dirname "$TEST_HOME/$target")"
+  printf '%s\n' "$@" >"$TEST_HOME/$target"
+  cp "$TEST_HOME/$target" "$TEST_SANDBOX/before"
+  if run_install >"$TEST_SANDBOX/install.out" 2>&1; then
+    fail "$label should fail"
+  fi
+  assert_file_contains "$TEST_SANDBOX/install.out" 'malformed'
+  cmp -s "$TEST_HOME/$target" "$TEST_SANDBOX/before" || fail "$label changed the file"
+  [[ ! -s $MOCK_LOG ]] || fail "$label ran an agent command before refusing"
+  [[ $(backup_count) == 0 ]] || fail "$label created a backup transaction"
+}
+
+scenario_repeated_blocks_that_differ_or_are_unbalanced_fail() {
+  assert_repeated_blocks_refused 'differing agentic-dev-setup blocks' .claude/CLAUDE.md \
+    '<!-- BEGIN agentic-dev-setup -->' 'one' '<!-- END agentic-dev-setup -->' \
+    '<!-- BEGIN agentic-dev-setup -->' 'two' '<!-- END agentic-dev-setup -->'
+  assert_repeated_blocks_refused 'differing CodeGraph blocks' .codex/AGENTS.md \
+    '<!-- CODEGRAPH_START -->' 'one' '<!-- CODEGRAPH_END -->' \
+    '<!-- CODEGRAPH_START -->' 'two' '<!-- CODEGRAPH_END -->'
+  assert_repeated_blocks_refused 'CodeGraph blocks differing only in a trailing space' .codex/AGENTS.md \
+    '<!-- CODEGRAPH_START -->' 'one' '<!-- CODEGRAPH_END -->' \
+    '<!-- CODEGRAPH_START -->' 'one ' '<!-- CODEGRAPH_END -->'
+  assert_repeated_blocks_refused 'a repeated block with a missing end' .codex/AGENTS.md \
+    '<!-- CODEGRAPH_START -->' 'one' '<!-- CODEGRAPH_END -->' \
+    '<!-- CODEGRAPH_START -->' 'one'
+  assert_repeated_blocks_refused 'nested identical blocks' .claude/CLAUDE.md \
+    '<!-- BEGIN agentic-dev-setup -->' '<!-- BEGIN agentic-dev-setup -->' 'x' \
+    '<!-- END agentic-dev-setup -->' '<!-- END agentic-dev-setup -->'
+  assert_repeated_blocks_refused 'a stray end marker after a block' .claude/CLAUDE.md \
+    '<!-- BEGIN agentic-dev-setup -->' 'x' '<!-- END agentic-dev-setup -->' '<!-- END agentic-dev-setup -->'
+  assert_repeated_blocks_refused 'a begin marker inside an open block that closes once' .claude/CLAUDE.md \
+    '<!-- BEGIN agentic-dev-setup -->' '<!-- BEGIN agentic-dev-setup -->' '<!-- END agentic-dev-setup -->'
+  assert_repeated_blocks_refused 'blocks differing only in a middle line' .claude/CLAUDE.md \
+    '<!-- BEGIN agentic-dev-setup -->' 'a' 'b' 'c' '<!-- END agentic-dev-setup -->' \
+    '<!-- BEGIN agentic-dev-setup -->' 'a' 'B' 'c' '<!-- END agentic-dev-setup -->'
+  assert_repeated_blocks_refused 'a third block that differs after two identical ones' .codex/AGENTS.md \
+    '<!-- CODEGRAPH_START -->' 'same' '<!-- CODEGRAPH_END -->' \
+    '<!-- CODEGRAPH_START -->' 'same' '<!-- CODEGRAPH_END -->' \
+    '<!-- CODEGRAPH_START -->' 'other' '<!-- CODEGRAPH_END -->'
+  assert_repeated_blocks_refused 'an end marker with no begin' .claude/CLAUDE.md \
+    'text' '<!-- END agentic-dev-setup -->'
+  assert_repeated_blocks_refused 'a repeated block with its markers reversed' .codex/AGENTS.md \
+    '<!-- CODEGRAPH_START -->' 'one' '<!-- CODEGRAPH_END -->' \
+    '<!-- CODEGRAPH_END -->' 'one' '<!-- CODEGRAPH_START -->'
+  pass 'repeated blocks that differ or are unbalanced still fail without changes'
+}
+
 scenario_restore_removes_files_that_were_absent() {
   local canonical_file
   local claude_file
@@ -1720,6 +1819,8 @@ scenario_missing_codex_warns_and_continues
 scenario_missing_codegraph_installs_known_good_package
 scenario_missing_codegraph_requires_npm
 scenario_malformed_markers_fail_without_changes
+scenario_identical_repeated_blocks_collapse_to_one
+scenario_repeated_blocks_that_differ_or_are_unbalanced_fail
 scenario_restore_removes_files_that_were_absent
 scenario_full_installs_the_doyled_it_set_for_both_agents
 scenario_plugins_option_replaces_roots_and_validates_names
