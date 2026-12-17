@@ -32,11 +32,28 @@ Full setup installs 17 native plugins in Claude Code and 16 in Codex, all from t
 - [CodeGraph](https://github.com/colbymchenry/codegraph) configuration with telemetry disabled. Bootstrap indexes only paths supplied with `--index`; development tasks initialize missing indexes in the repositories they need to inspect.
 - Codex multi-agent support when Codex is present.
 
-Plugins are installed through each agent's plugin manager. The script does not copy or symlink plugin skills into a second location, which avoids duplicate skill discovery and keeps updates tied to the marketplace.
+By default, plugins are installed through each agent's plugin manager. The script does not copy or symlink plugin skills into a second location, which avoids duplicate skill discovery and keeps updates tied to the marketplace.
 
 The global instructions explicitly invoke `development-loop`, `using-codegraph`, and `cross-repo-completeness`, plus the Superpowers phases they compose. Creating and syncing task-repository indexes before code discovery is mandatory. The only exceptions are an explicit operator no-index restriction and a prohibition on all writes, and unsupported source types receive direct inspection after the graph check.
 
 For programs spanning several issues, workers, or sessions, the instructions route work to `roadmap:roadmap` before planning or dispatch. Sessions reuse one agreed canonical roadmap and its designated owner. Orchestrators follow the roadmap skill's three orchestration levels, and only the level 1 orchestrator asks the user. Process scales with risk. The levels need roadmap 1.2.0 or newer. See [program coordination](docs/workflow.md#program-coordination).
+
+## Install through knacksack
+
+Install `ks` and make sure it is on `PATH`. With a Rust toolchain installed, run:
+
+```bash
+cargo install --git https://github.com/doyled-it/knacksack --locked knacksack
+./install.sh --use-ks
+```
+
+This installs `ks` from the GitHub repository. After the 0.1.0 release this changes to Homebrew or the release binary.
+
+The installer adds the same plugin roots to knacksack's global manifest, then runs `ks sync -g` and `ks doctor -g`. `--full` still sets up the runtimes, and `--plugins LIST` replaces the default roots. `--dry-run` prints the knacksack commands without executing them.
+
+For `--claude-only` or `--codex-only`, knacksack records that agent on each requested root and limits the final sync and adoption to that agent. Each `ks add` reconciles the whole global manifest and can change existing installations on other agents. `ks doctor -g` checks the whole global scope.
+
+If matching native copies exist, the installer uses `ks adopt -g` to let you review them and verify the managed copies before removal. Without a terminal it prints the command to run. Pass `--yes` with `--use-ks` to confirm adoption and any proposed version changes in unattended setup. Executable-part approvals still follow knacksack's own prompts. See [removal and migration](docs/removal.md#plugins-managed-by-knacksack).
 
 ## Installer modes
 
@@ -49,11 +66,13 @@ For programs spanning several issues, workers, or sessions, the instructions rou
 | `--skip-codegraph` | Leave the CodeGraph CLI and agent registration alone. |
 | `--skip-instructions` | Leave global instruction files alone. |
 | `--no-multi-agent` | Do not enable the Codex multi-agent feature. |
-| `--remove-legacy` | After each agent's doyled-it set is installed and verified, remove copies of those plugins from `superpowers-marketplace`, `claude-plugins-official` and `earthtojake`, plus the old `frontend-design` and `skill-creator` that `interface-craft` and `skill-craft` replace. Other plugins from those marketplaces stay. `superpowers-marketplace` and `earthtojake` entries are removed only when this run removed a plugin from them and nothing else installed comes from them; `claude-plugins-official` never is. An agent whose install failed is skipped. |
+| `--use-ks` | Manage the doyled-it plugin set through an existing `ks` installation. |
+| `--yes` | With `--use-ks`, confirm adoption and any displayed version changes. |
+| `--remove-legacy` | In native mode, after each agent's doyled-it set is installed and verified, remove copies of those plugins from `superpowers-marketplace`, `claude-plugins-official` and `earthtojake`, plus the old `frontend-design` and `skill-creator` that `interface-craft` and `skill-craft` replace. Other plugins from those marketplaces stay. `superpowers-marketplace` and `earthtojake` entries are removed only when this run removed a plugin from them and nothing else installed comes from them; `claude-plugins-official` never is. An agent whose install failed is skipped. |
 | `--dry-run` | Print intended actions without changing the system. |
 | `--index PATH` | Initialize or sync one repository after setup. Repeat for more paths. |
 
-The installer expands the roots with the marketplace's `scripts/plugin-set.cjs` and handles every id of the set on both agents, counting any failure and continuing. On Claude Code it installs each id that is missing and runs `claude plugin update` for each one already installed, then checks that every id is enabled and at the marketplace version. It turns on `autoUpdate` for the marketplace in Claude Code after every add or update, because re-adding a marketplace drops it. Codex has no such setting, so it refreshes when you rerun the installer. A Codex marketplace still sourced from the old `claude-skills.git` URL is moved to the current URL by rewriting only that `source` value in `config.toml` (backup in `~/.config/agentic-dev-setup/codex-config-backups`); the marketplace is never removed and re-added. The rewritten file is parse-checked with Python 3.11 or newer when one is found (through `uv` or `python3`); without one the installer warns that validation was skipped. Claude Security is skipped on Codex. The plugin list calls that look for those copies and for retired plugins stop after 60 seconds (`AGENTIC_CLI_TIMEOUT` sets the limit) and name the call that stalled. A call that ignores the termination signal is killed after two more seconds. If an earlier setup left copies from `superpowers-marketplace` or `claude-plugins-official`, the installer warns that they load twice. Rerun with `--remove-legacy` to remove them, or remove them yourself ([removal](docs/removal.md)).
+In native mode, the installer expands the roots with the marketplace's `scripts/plugin-set.cjs` and handles every id of the set on both agents, counting any failure and continuing. On Claude Code it installs each id that is missing and runs `claude plugin update` for each one already installed, then checks that every id is enabled and at the marketplace version. It turns on `autoUpdate` for the marketplace in Claude Code after every add or update, because re-adding a marketplace drops it. Codex has no such setting, so it refreshes when you rerun the installer. A Codex marketplace still sourced from the old `claude-skills.git` URL is moved to the current URL by rewriting only that `source` value in `config.toml` (backup in `~/.config/agentic-dev-setup/codex-config-backups`); the marketplace is never removed and re-added. The rewritten file is parse-checked with Python 3.11 or newer when one is found (through `uv` or `python3`); without one the installer warns that validation was skipped. Claude Security is skipped on Codex. The plugin list calls that look for those copies and for retired plugins stop after 60 seconds (`AGENTIC_CLI_TIMEOUT` sets the limit) and name the call that stalled. A call that ignores the termination signal is killed after two more seconds. If an earlier setup left copies from `superpowers-marketplace` or `claude-plugins-official`, the installer warns that they load twice. Rerun with `--remove-legacy` to remove them, or remove them yourself ([removal](docs/removal.md)).
 
 Examples:
 

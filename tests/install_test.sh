@@ -1569,6 +1569,152 @@ scenario_every_stale_claude_plugin_is_reported_once() {
   pass 'every stale Claude plugin is counted and listed once'
 }
 
+new_ks_sandbox() {
+  new_sandbox
+  write_recording_mock claude
+  write_recording_mock codex
+  cat >"$TEST_BIN/ks" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '<%s>' "$@" >>"$TEST_SANDBOX/ks.log"
+printf '\n' >>"$TEST_SANDBOX/ks.log"
+if [[ $1 == tree ]]; then
+  cat <<'JSON'
+{"packages":[
+  {"name":"custom","children":[{"name":"workflow","children":[{"name":"superpowers","children":[]}]}]},
+  {"name":"development-loop","children":[{"name":"workflow","repeated":true,"children":[]}]},
+  {"name":"roadmap","children":[]}
+]}
+JSON
+fi
+if [[ $1 == add && ${*: -1} == development-loop ]]; then
+  exit "${MOCK_KS_ADD_STATUS:-0}"
+fi
+MOCK
+  chmod +x "$TEST_BIN/ks"
+  : >"$TEST_SANDBOX/ks.log"
+}
+
+run_ks_install() {
+  # The child expands its own scratch HOME and argument vector.
+  # shellcheck disable=SC2016
+  env -i HOME="$TEST_HOME" PATH="$TEST_BIN:$TEST_HOME/npm-runtime/bin:/usr/bin:/bin" \
+    KNACKSACK_CONFIG_DIR="$TEST_HOME/ks/config" KNACKSACK_STATE_DIR="$TEST_HOME/ks/state" \
+    KNACKSACK_CACHE_DIR="$TEST_HOME/ks/cache" REAL_NODE="$REAL_NODE" MOCK_ROOT="$MOCK_ROOT" \
+    TEST_SANDBOX="$TEST_SANDBOX" MOCK_LOG="$MOCK_LOG" MOCK_KS_ADD_STATUS="${MOCK_KS_ADD_STATUS:-0}" \
+    bash -c 'printf "HOME=%s\n" "$HOME"; exec bash "$@"' bash "$ROOT/install.sh" \
+    --use-ks --skip-codegraph --skip-instructions "$@" </dev/null
+}
+
+assert_ks_commands() {
+  diff -u "$TEST_SANDBOX/ks.expected" "$TEST_SANDBOX/ks.log" || fail 'unexpected ks arguments'
+  if grep -Eq '^(claude|codex) plugin (marketplace|add|install|update|uninstall|remove) ' "$MOCK_LOG"; then
+    fail 'ks mode must delegate plugin changes to ks'
+  fi
+}
+
+expect_ks_install() {
+  local agent=$1
+  local root
+  local target=''
+  shift
+  if [[ -n $agent ]]; then target="<--agent><$agent>"; fi
+  for root in "$@"; do
+    printf '<add><-g><--marketplace><doyled-it-skills=https://github.com/doyled-it/doyled-it-skills.git>%s<%s>\n' "$target" "$root"
+  done
+  printf '<sync><-g>%s\n<doctor><-g>\n' "$target"
+}
+
+scenario_ks_install_modes() {
+  new_ks_sandbox
+  expect_ks_install '' development-loop roadmap >"$TEST_SANDBOX/ks.expected"
+  run_ks_install >"$TEST_SANDBOX/out"
+  assert_ks_commands
+  assert_log_contains 'codex features enable multi_agent'
+  pass 'ks installs default roots separately and checks global state'
+
+  new_ks_sandbox
+  write_full_runtime_mocks
+  expect_ks_install '' development-loop roadmap nonfiction-superpowers skill-craft interface-craft workspace-skills >"$TEST_SANDBOX/ks.expected"
+  run_ks_install --full >"$TEST_SANDBOX/out"
+  assert_ks_commands
+  assert_log_contains 'runtime protocol verification'
+  pass 'ks full mode installs the full roots and retains runtime setup'
+
+  new_ks_sandbox
+  expect_ks_install '' skill-craft printable-parts >"$TEST_SANDBOX/ks.expected"
+  run_ks_install --plugins 'skill-craft, printable-parts' >"$TEST_SANDBOX/out"
+  assert_ks_commands
+  pass 'ks uses explicitly selected plugin roots'
+
+  new_ks_sandbox
+  expect_ks_install claude development-loop roadmap >"$TEST_SANDBOX/ks.expected"
+  run_ks_install --claude-only >"$TEST_SANDBOX/out"
+  assert_ks_commands
+  if grep -q '^codex ' "$MOCK_LOG"; then fail 'single-agent install called the other agent'; fi
+  pass 'ks records the selected agent and restricts sync'
+
+  new_ks_sandbox
+  : >"$TEST_SANDBOX/ks.expected"
+  run_ks_install --dry-run --codex-only --plugins roadmap >"$TEST_SANDBOX/out"
+  assert_ks_commands
+  [[ ! -s $MOCK_LOG ]] || fail 'ks dry-run must not execute agent commands'
+  assert_file_contains "$TEST_SANDBOX/out" 'ks add -g --marketplace doyled-it-skills=https://github.com/doyled-it/doyled-it-skills.git --agent codex roadmap'
+  assert_file_contains "$TEST_SANDBOX/out" 'ks sync -g --agent codex'
+  assert_file_contains "$TEST_SANDBOX/out" 'ks doctor -g'
+  pass 'ks dry-run prints commands without invoking ks or either agent'
+}
+
+scenario_ks_exit_codes() {
+  new_ks_sandbox
+  expect_ks_install '' development-loop roadmap >"$TEST_SANDBOX/ks.expected"
+  if MOCK_KS_ADD_STATUS=1 run_ks_install >"$TEST_SANDBOX/out" 2>&1; then fail 'ks failure must fail setup'; fi
+  assert_ks_commands
+  assert_file_contains "$TEST_SANDBOX/out" '1 plugin installation(s) failed: development-loop'
+  pass 'a failed ks add is counted and later commands still run'
+
+  new_ks_sandbox
+  expect_ks_install '' development-loop | sed -n '1p' >"$TEST_SANDBOX/ks.expected"
+  if MOCK_KS_ADD_STATUS=2 run_ks_install >"$TEST_SANDBOX/out" 2>&1; then fail 'ks usage error must stop setup'; fi
+  assert_ks_commands
+  assert_file_contains "$TEST_SANDBOX/out" 'installer bug'
+  pass 'a ks usage error stops the installer at the bad command'
+
+  new_ks_sandbox
+  expect_ks_install '' development-loop roadmap >"$TEST_SANDBOX/ks.expected"
+  MOCK_KS_ADD_STATUS=4 run_ks_install >"$TEST_SANDBOX/out"
+  assert_ks_commands
+  pass 'ks exit 4 does not count as an installation failure'
+
+  new_ks_sandbox
+  mv "$TEST_BIN/ks" "$TEST_BIN/unused-ks"
+  if run_ks_install >"$TEST_SANDBOX/out" 2>&1; then fail 'missing ks must fail setup'; fi
+  assert_file_contains "$TEST_SANDBOX/out" 'ks is required by --use-ks'
+  assert_file_contains "$TEST_SANDBOX/out" 'cargo install --git https://github.com/doyled-it/knacksack --locked knacksack'
+  [[ ! -s $MOCK_LOG ]] || fail 'missing ks should fail before agent commands'
+  pass 'missing ks prints one install command before any agent changes'
+}
+
+scenario_ks_adoption() {
+  new_ks_sandbox
+  seed_legacy claude 'development-loop@doyled-it-skills superpowers@superpowers-marketplace roadmap@doyled-it-skills|project custom@doyled-it-skills' ''
+  seed_legacy codex 'unrelated@other' ''
+  expect_ks_install '' development-loop roadmap >"$TEST_SANDBOX/ks.expected"
+  printf '<tree><-g><--json>\n' >>"$TEST_SANDBOX/ks.expected"
+  run_ks_install --remove-legacy >"$TEST_SANDBOX/out"
+  assert_ks_commands
+  assert_file_contains "$TEST_SANDBOX/out" 'ks adopt -g development-loop@doyled-it-skills superpowers@superpowers-marketplace'
+  if grep -q 'ks adopt .*--yes' "$TEST_SANDBOX/out"; then fail 'adoption consent must be explicit'; fi
+  printf '<adopt><-g><--yes><development-loop@doyled-it-skills><superpowers@superpowers-marketplace>\n' >>"$TEST_SANDBOX/ks.expected"
+  : >"$TEST_SANDBOX/ks.log"
+  run_ks_install --yes >"$TEST_SANDBOX/out"
+  assert_ks_commands
+  pass 'ks adopts matching global native copies only with explicit unattended consent'
+}
+
+scenario_ks_install_modes
+scenario_ks_exit_codes
+scenario_ks_adoption
 scenario_core_install_is_native_reversible_and_idempotent
 scenario_missing_codex_warns_and_continues
 scenario_missing_codegraph_installs_known_good_package
