@@ -628,6 +628,7 @@ assert_repeated_blocks_refused() {
   fi
   assert_file_contains "$TEST_SANDBOX/install.out" 'malformed'
   cmp -s "$TEST_HOME/$target" "$TEST_SANDBOX/before" || fail "$label changed the file"
+  [[ ! -s $MOCK_LOG ]] || fail "$label ran an agent command before refusing"
   [[ $(backup_count) == 0 ]] || fail "$label created a backup transaction"
 }
 
@@ -649,6 +650,20 @@ scenario_repeated_blocks_that_differ_or_are_unbalanced_fail() {
     '<!-- END agentic-dev-setup -->' '<!-- END agentic-dev-setup -->'
   assert_repeated_blocks_refused 'a stray end marker after a block' .claude/CLAUDE.md \
     '<!-- BEGIN agentic-dev-setup -->' 'x' '<!-- END agentic-dev-setup -->' '<!-- END agentic-dev-setup -->'
+  assert_repeated_blocks_refused 'a begin marker inside an open block that closes once' .claude/CLAUDE.md \
+    '<!-- BEGIN agentic-dev-setup -->' '<!-- BEGIN agentic-dev-setup -->' '<!-- END agentic-dev-setup -->'
+  assert_repeated_blocks_refused 'blocks differing only in a middle line' .claude/CLAUDE.md \
+    '<!-- BEGIN agentic-dev-setup -->' 'a' 'b' 'c' '<!-- END agentic-dev-setup -->' \
+    '<!-- BEGIN agentic-dev-setup -->' 'a' 'B' 'c' '<!-- END agentic-dev-setup -->'
+  assert_repeated_blocks_refused 'a third block that differs after two identical ones' .codex/AGENTS.md \
+    '<!-- CODEGRAPH_START -->' 'same' '<!-- CODEGRAPH_END -->' \
+    '<!-- CODEGRAPH_START -->' 'same' '<!-- CODEGRAPH_END -->' \
+    '<!-- CODEGRAPH_START -->' 'other' '<!-- CODEGRAPH_END -->'
+  assert_repeated_blocks_refused 'an end marker with no begin' .claude/CLAUDE.md \
+    'text' '<!-- END agentic-dev-setup -->'
+  assert_repeated_blocks_refused 'a repeated block with its markers reversed' .codex/AGENTS.md \
+    '<!-- CODEGRAPH_START -->' 'one' '<!-- CODEGRAPH_END -->' \
+    '<!-- CODEGRAPH_END -->' 'one' '<!-- CODEGRAPH_START -->'
   pass 'repeated blocks that differ or are unbalanced still fail without changes'
 }
 

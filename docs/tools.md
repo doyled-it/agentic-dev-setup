@@ -14,7 +14,7 @@ The installer uses the same pattern for global guidance:
 - Claude Code managed block: `~/.claude/CLAUDE.md`;
 - Codex managed block: `~/.codex/AGENTS.md`.
 
-Existing user text outside the managed setup and CodeGraph markers stays in place. The canonical workflow replaces older CodeGraph marker blocks to avoid contradictory indexing instructions. If a managed block or a CodeGraph block appears more than once with identical content (another installer appended its own copy), the installer keeps one managed block and removes the CodeGraph copies as one. It refuses, and changes nothing, when repeated blocks differ, are nested, or are missing a marker.
+Existing user text outside the managed setup and CodeGraph markers stays in place. The canonical workflow replaces older CodeGraph marker blocks to avoid contradictory indexing instructions. If a managed block or a CodeGraph block appears more than once with identical content (another installer appended its own copy), the installer keeps one managed block and removes every identical CodeGraph copy, as it does a single one. It refuses, and changes nothing, when repeated blocks differ, are nested, or are missing a marker.
 
 ## Core plugin tier
 
