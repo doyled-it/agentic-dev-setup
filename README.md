@@ -49,9 +49,13 @@ cargo install --git https://github.com/doyled-it/knacksack --locked knacksack
 
 This installs `ks` from the GitHub repository. After the 0.1.0 release this changes to Homebrew or the release binary.
 
-The installer adds every plugin root to knacksack's global manifest with one `ks add -g` call, so you review the executable parts and answer once for all plugins. That needs a `ks` that includes [knacksack pull request 109](https://github.com/doyled-it/knacksack/pull/109). An older `ks` refuses several packages with `--marketplace` before it reads or writes anything (exit 2), and the installer then adds the plugins one at a time, so you are asked once per plugin. If the single call fails or you decline it, the installer does not retry. It prints the error and the `ks add` command for each plugin, counts the failure, and still runs `ks sync -g` and `ks doctor -g`. `--full` still sets up the runtimes, and `--plugins LIST` replaces the default roots. `--dry-run` prints the knacksack commands, and the rule for an older `ks`, without executing them.
+The installer runs one `ks add -g` call for all plugin roots, so you review the executable parts and answer once. That needs a `ks` that includes [knacksack pull request 109](https://github.com/doyled-it/knacksack/pull/109). An older `ks` refuses several packages with `--marketplace` before it reads or writes anything (exit 2). The installer then adds the plugins one at a time, and you are asked once per plugin.
 
-For `--claude-only` or `--codex-only`, knacksack records that agent on each requested root and limits the final sync and adoption to that agent. The `ks add` call reconciles the whole global manifest and can change existing installations on other agents. `ks doctor -g` checks the whole global scope.
+If the single call fails or you decline it, the installer does not retry. It prints the error and the `ks add` command for each plugin, and counts the failure. In every case it then runs `ks sync -g` and `ks doctor -g`.
+
+`--full` still sets up the runtimes, and `--plugins LIST` replaces the default roots. `--dry-run` prints the knacksack commands, and the rule for an older `ks`, without executing them.
+
+For `--claude-only` or `--codex-only`, knacksack records that agent on each requested root and limits the final sync and adoption to that agent. Each `ks add` call reconciles the whole global manifest and can change existing installations on other agents. `ks doctor -g` checks the whole global scope.
 
 If matching native copies exist, the installer uses `ks adopt -g` to let you review them and verify the managed copies before removal. Without a terminal it prints the command to run. Pass `--yes` with `--use-ks` to confirm adoption and any proposed version changes in unattended setup. Executable-part approvals still follow knacksack's own prompts. See [removal and migration](docs/removal.md#plugins-managed-by-knacksack).
 
