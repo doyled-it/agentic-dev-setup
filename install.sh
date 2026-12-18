@@ -867,6 +867,35 @@ JS
   fi
 }
 
+# One ks add for every root shows one combined review prompt and runs one sync. If it fails, add the roots one at a
+# time so a single bad plugin does not block the rest. Failures are counted only for the single adds.
+add_ks_roots() {
+  local marketplace=$1
+  local root
+  local status
+  shift
+  if ((${#PLUGIN_ROOTS[@]} < 2)); then
+    for root in "${PLUGIN_ROOTS[@]}"; do
+      run_ks "$root" add -g --marketplace "$marketplace" "$@" "$root" || :
+    done
+    return 0
+  fi
+  if [[ $DRY_RUN == true ]]; then
+    say "Would run $(format_command ks add -g --marketplace "$marketplace" "$@" "${PLUGIN_ROOTS[@]}")"
+    say 'If that call fails, would retry one plugin at a time so one bad plugin does not block the rest'
+    return 0
+  fi
+  if ks add -g --marketplace "$marketplace" "$@" "${PLUGIN_ROOTS[@]}"; then return 0; else status=$?; fi
+  case $status in
+    2) die "ks usage error (installer bug): $(format_command ks add -g --marketplace "$marketplace" "$@" "${PLUGIN_ROOTS[@]}")" ;;
+    4) return 0 ;;
+  esac
+  warn "ks add failed for all plugins together (exit $status); retrying one plugin at a time"
+  for root in "${PLUGIN_ROOTS[@]}"; do
+    run_ks "$root" add -g --marketplace "$marketplace" "$@" "$root" || :
+  done
+}
+
 install_ks_plugins() {
   local marketplace="$WORKFLOW_MARKETPLACE_NAME=https://github.com/$WORKFLOW_MARKETPLACE.git"
   local root
@@ -875,9 +904,7 @@ install_ks_plugins() {
   if [[ $CLAUDE_EXPLICIT == true ]]; then set -- --agent claude; fi
   if [[ $CODEX_EXPLICIT == true ]]; then set -- --agent codex; fi
 
-  for root in "${PLUGIN_ROOTS[@]}"; do
-    run_ks "$root" add -g --marketplace "$marketplace" "$@" "$root" || :
-  done
+  add_ks_roots "$marketplace" "$@"
   run_ks 'ks sync' sync -g "$@" || :
   local failures_after_sync=$SET_FAILURES
   run_ks 'ks doctor' doctor -g || :
