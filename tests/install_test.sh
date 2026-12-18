@@ -1686,8 +1686,28 @@ if [[ $1 == tree ]]; then
 ]}
 JSON
 fi
-if [[ $1 == add && ${*: -1} == development-loop ]]; then
-  exit "${MOCK_KS_ADD_STATUS:-0}"
+if [[ $1 == add ]]; then
+  # Count the plugin specs: everything after "add" except flags and the values of --marketplace and --agent.
+  specs=()
+  shift
+  while (($#)); do
+    case $1 in
+      --marketplace | --agent) shift ;;
+      -*) ;;
+      *) specs+=("$1") ;;
+    esac
+    shift
+  done
+  if ((${#specs[@]} > 1)); then
+    # An older ks refuses several packages with --marketplace as a usage error before it reads or writes anything.
+    if [[ ${MOCK_KS_COMBINED_STATUS:-0} == 2 ]]; then
+      printf 'error: source and pin options require exactly one package\n' >&2
+    fi
+    exit "${MOCK_KS_COMBINED_STATUS:-0}"
+  fi
+  if [[ ${specs[0]} == development-loop ]]; then
+    exit "${MOCK_KS_ADD_STATUS:-0}"
+  fi
 fi
 MOCK
   chmod +x "$TEST_BIN/ks"
@@ -1700,7 +1720,7 @@ run_ks_install() {
   env -i HOME="$TEST_HOME" PATH="$TEST_BIN:$TEST_HOME/npm-runtime/bin:/usr/bin:/bin" \
     KNACKSACK_CONFIG_DIR="$TEST_HOME/ks/config" KNACKSACK_STATE_DIR="$TEST_HOME/ks/state" \
     KNACKSACK_CACHE_DIR="$TEST_HOME/ks/cache" REAL_NODE="$REAL_NODE" MOCK_ROOT="$MOCK_ROOT" \
-    TEST_SANDBOX="$TEST_SANDBOX" MOCK_LOG="$MOCK_LOG" MOCK_KS_ADD_STATUS="${MOCK_KS_ADD_STATUS:-0}" \
+    TEST_SANDBOX="$TEST_SANDBOX" MOCK_LOG="$MOCK_LOG" MOCK_KS_ADD_STATUS="${MOCK_KS_ADD_STATUS:-0}" MOCK_KS_COMBINED_STATUS="${MOCK_KS_COMBINED_STATUS:-0}" \
     bash -c 'printf "HOME=%s\n" "$HOME"; exec bash "$@"' bash "$ROOT/install.sh" \
     --use-ks --skip-codegraph --skip-instructions "$@" </dev/null
 }
@@ -1712,7 +1732,7 @@ assert_ks_commands() {
   fi
 }
 
-expect_ks_install() {
+expect_ks_add_each() {
   local agent=$1
   local root
   local target=''
@@ -1721,7 +1741,32 @@ expect_ks_install() {
   for root in "$@"; do
     printf '<add><-g><--marketplace><doyled-it-skills=https://github.com/doyled-it/doyled-it-skills.git>%s<%s>\n' "$target" "$root"
   done
+}
+
+expect_ks_add_once() {
+  local agent=$1
+  local root
+  local target=''
+  shift
+  if [[ -n $agent ]]; then target="<--agent><$agent>"; fi
+  printf '<add><-g><--marketplace><doyled-it-skills=https://github.com/doyled-it/doyled-it-skills.git>%s' "$target"
+  for root in "$@"; do printf '<%s>' "$root"; done
+  printf '\n'
+}
+
+expect_ks_finish() {
+  local agent=$1
+  local target=''
+  if [[ -n $agent ]]; then target="<--agent><$agent>"; fi
   printf '<sync><-g>%s\n<doctor><-g>\n' "$target"
+}
+
+# One combined add for several roots, then the shared sync and doctor.
+expect_ks_install() {
+  local agent=$1
+  shift
+  expect_ks_add_once "$agent" "$@"
+  expect_ks_finish "$agent"
 }
 
 scenario_ks_install_modes() {
@@ -1730,7 +1775,7 @@ scenario_ks_install_modes() {
   run_ks_install >"$TEST_SANDBOX/out"
   assert_ks_commands
   assert_log_contains 'codex features enable multi_agent'
-  pass 'ks installs default roots separately and checks global state'
+  pass 'ks installs the default roots in one add and checks global state'
 
   new_ks_sandbox
   write_full_runtime_mocks
@@ -1738,7 +1783,7 @@ scenario_ks_install_modes() {
   run_ks_install --full >"$TEST_SANDBOX/out"
   assert_ks_commands
   assert_log_contains 'runtime protocol verification'
-  pass 'ks full mode installs the full roots and retains runtime setup'
+  pass 'ks full mode installs the full roots in one add and retains runtime setup'
 
   new_ks_sandbox
   expect_ks_install '' skill-craft printable-parts >"$TEST_SANDBOX/ks.expected"
@@ -1761,29 +1806,114 @@ scenario_ks_install_modes() {
   assert_file_contains "$TEST_SANDBOX/out" 'ks add -g --marketplace doyled-it-skills=https://github.com/doyled-it/doyled-it-skills.git --agent codex roadmap'
   assert_file_contains "$TEST_SANDBOX/out" 'ks sync -g --agent codex'
   assert_file_contains "$TEST_SANDBOX/out" 'ks doctor -g'
+  if grep -q 'one package per call' "$TEST_SANDBOX/out"; then fail 'a single root has no fallback to describe'; fi
   pass 'ks dry-run prints commands without invoking ks or either agent'
+
+  new_ks_sandbox
+  : >"$TEST_SANDBOX/ks.expected"
+  run_ks_install --dry-run --claude-only >"$TEST_SANDBOX/out"
+  assert_ks_commands
+  assert_file_contains "$TEST_SANDBOX/out" 'ks add -g --marketplace doyled-it-skills=https://github.com/doyled-it/doyled-it-skills.git --agent claude development-loop roadmap'
+  if [[ $(grep -c 'Would run ks add' "$TEST_SANDBOX/out") != 1 ]]; then fail 'dry-run must list one combined add'; fi
+  assert_file_contains "$TEST_SANDBOX/out" 'If this ks takes one package per call (exit 2), would add the plugins one at a time'
+  pass 'ks dry-run lists the single combined add and the fallback rule'
 }
 
 scenario_ks_exit_codes() {
   new_ks_sandbox
-  expect_ks_install '' development-loop roadmap >"$TEST_SANDBOX/ks.expected"
-  if MOCK_KS_ADD_STATUS=1 run_ks_install >"$TEST_SANDBOX/out" 2>&1; then fail 'ks failure must fail setup'; fi
+  {
+    expect_ks_add_once '' development-loop roadmap
+    expect_ks_add_each '' development-loop roadmap
+    expect_ks_finish ''
+  } >"$TEST_SANDBOX/ks.expected"
+  MOCK_KS_COMBINED_STATUS=2 run_ks_install >"$TEST_SANDBOX/out" 2>&1 || fail 'an older ks must still install through one add per plugin'
   assert_ks_commands
-  assert_file_contains "$TEST_SANDBOX/out" '1 plugin installation(s) failed: development-loop'
-  pass 'a failed ks add is counted and later commands still run'
+  assert_file_contains "$TEST_SANDBOX/out" 'this ks takes one package per call (it refused several with --marketplace); adding the plugins one at a time, so you are asked once per plugin'
+  if grep -q 'plugin installation(s) failed' "$TEST_SANDBOX/out"; then fail 'the refused combined call must not be counted'; fi
+  pass 'an older ks that refuses several packages (exit 2) gets one add per plugin'
 
   new_ks_sandbox
-  expect_ks_install '' development-loop | sed -n '1p' >"$TEST_SANDBOX/ks.expected"
-  if MOCK_KS_ADD_STATUS=2 run_ks_install >"$TEST_SANDBOX/out" 2>&1; then fail 'ks usage error must stop setup'; fi
+  {
+    expect_ks_add_once codex development-loop roadmap
+    expect_ks_add_each codex development-loop roadmap
+    expect_ks_finish codex
+  } >"$TEST_SANDBOX/ks.expected"
+  MOCK_KS_COMBINED_STATUS=2 run_ks_install --codex-only >"$TEST_SANDBOX/out" 2>&1 || fail 'the fallback must keep the agent option'
+  assert_ks_commands
+  pass 'the one-at-a-time route keeps the selected agent'
+
+  new_ks_sandbox
+  {
+    expect_ks_add_once '' development-loop roadmap
+    expect_ks_add_each '' development-loop roadmap
+    expect_ks_finish ''
+  } >"$TEST_SANDBOX/ks.expected"
+  if MOCK_KS_COMBINED_STATUS=2 MOCK_KS_ADD_STATUS=1 run_ks_install >"$TEST_SANDBOX/out" 2>&1; then fail 'a plugin that fails alone must fail setup'; fi
+  assert_ks_commands
+  assert_file_contains "$TEST_SANDBOX/out" '1 plugin installation(s) failed: development-loop'
+  pass 'on an older ks one bad plugin is counted and the rest still install'
+
+  new_ks_sandbox
+  expect_ks_install '' development-loop roadmap >"$TEST_SANDBOX/ks.expected"
+  if MOCK_KS_COMBINED_STATUS=1 run_ks_install >"$TEST_SANDBOX/out" 2>&1; then fail 'a failed or declined combined add must fail setup'; fi
+  assert_ks_commands
+  assert_file_contains "$TEST_SANDBOX/out" 'ks add failed or was declined (exit 1); nothing is retried'
+  assert_file_contains "$TEST_SANDBOX/out" 'To add the plugins one at a time, run:'
+  assert_file_contains "$TEST_SANDBOX/out" 'ks add -g --marketplace doyled-it-skills=https://github.com/doyled-it/doyled-it-skills.git development-loop'
+  assert_file_contains "$TEST_SANDBOX/out" 'ks add -g --marketplace doyled-it-skills=https://github.com/doyled-it/doyled-it-skills.git roadmap'
+  assert_file_contains "$TEST_SANDBOX/out" '1 plugin installation(s) failed: ks add'
+  if ! grep -Eq '^ks add -g --marketplace [^ ]+ roadmap$' "$TEST_SANDBOX/out"; then fail 'the per-plugin commands must start at the line start for copy and paste'; fi
+  pass 'a failed or declined combined add is not retried, prints the per-plugin commands and still runs sync and doctor'
+
+  new_ks_sandbox
+  seed_legacy claude 'development-loop@doyled-it-skills roadmap@doyled-it-skills' ''
+  expect_ks_install '' development-loop roadmap >"$TEST_SANDBOX/ks.expected"
+  if MOCK_KS_COMBINED_STATUS=1 run_ks_install --remove-legacy --yes >"$TEST_SANDBOX/out" 2>&1; then fail 'a failed combined add must fail setup'; fi
+  assert_ks_commands
+  if grep -q 'ks adopt' "$TEST_SANDBOX/out"; then fail 'adoption must not run after a failed add'; fi
+  pass 'adoption is skipped after a failed combined add even with native copies present'
+
+  new_ks_sandbox
+  {
+    expect_ks_add_once '' development-loop roadmap
+    expect_ks_add_each '' development-loop roadmap | sed -n '1p'
+  } >"$TEST_SANDBOX/ks.expected"
+  if MOCK_KS_COMBINED_STATUS=2 MOCK_KS_ADD_STATUS=2 run_ks_install >"$TEST_SANDBOX/out" 2>&1; then fail 'a usage error on the first single add must stop setup'; fi
+  assert_ks_commands
+  assert_file_contains "$TEST_SANDBOX/out" 'installer bug'
+  pass 'a real usage error still stops the installer after the older-ks route starts'
+
+  new_ks_sandbox
+  expect_ks_install codex development-loop roadmap >"$TEST_SANDBOX/ks.expected"
+  if MOCK_KS_COMBINED_STATUS=1 run_ks_install --codex-only >"$TEST_SANDBOX/out" 2>&1; then fail 'a failed combined add must fail setup'; fi
+  assert_ks_commands
+  assert_file_contains "$TEST_SANDBOX/out" 'ks add -g --marketplace doyled-it-skills=https://github.com/doyled-it/doyled-it-skills.git --agent codex roadmap'
+  pass 'the printed per-plugin commands keep the selected agent'
+
+  new_ks_sandbox
+  {
+    expect_ks_add_once '' development-loop
+    expect_ks_finish ''
+  } >"$TEST_SANDBOX/ks.expected"
+  if MOCK_KS_ADD_STATUS=1 run_ks_install --plugins development-loop >"$TEST_SANDBOX/out" 2>&1; then fail 'ks failure must fail setup'; fi
+  assert_ks_commands
+  assert_file_contains "$TEST_SANDBOX/out" '1 plugin installation(s) failed: development-loop'
+  if grep -q 'one package per call' "$TEST_SANDBOX/out"; then fail 'a single root must not retry the same call'; fi
+  pass 'a failed single-root add is counted once and not retried'
+
+  new_ks_sandbox
+  expect_ks_add_once '' development-loop >"$TEST_SANDBOX/ks.expected"
+  if MOCK_KS_ADD_STATUS=2 run_ks_install --plugins development-loop >"$TEST_SANDBOX/out" 2>&1; then fail 'ks usage error must stop setup'; fi
   assert_ks_commands
   assert_file_contains "$TEST_SANDBOX/out" 'installer bug'
   pass 'a ks usage error stops the installer at the bad command'
 
   new_ks_sandbox
   expect_ks_install '' development-loop roadmap >"$TEST_SANDBOX/ks.expected"
-  MOCK_KS_ADD_STATUS=4 run_ks_install >"$TEST_SANDBOX/out"
+  MOCK_KS_COMBINED_STATUS=4 run_ks_install >"$TEST_SANDBOX/out"
   assert_ks_commands
-  pass 'ks exit 4 does not count as an installation failure'
+  if grep -q 'one package per call' "$TEST_SANDBOX/out"; then fail 'exit 4 must not trigger the fallback'; fi
+  pass 'ks exit 4 does not count as a failure and does not retry'
 
   new_ks_sandbox
   mv "$TEST_BIN/ks" "$TEST_BIN/unused-ks"

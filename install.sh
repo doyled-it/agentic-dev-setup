@@ -867,17 +867,55 @@ JS
   fi
 }
 
+# One ks add for every root shows one combined review prompt and runs one sync. A ks without that support refuses
+# several packages with --marketplace as a usage error (exit 2) before it reads, prompts or writes anything, so
+# only this call treats exit 2 as "add the roots one at a time". Any other failure (declined or failed) is not
+# retried, because asking again plugin by plugin after a "no" would be wrong.
+add_ks_roots() {
+  local marketplace=$1
+  local root
+  local status
+  shift
+  if ((${#PLUGIN_ROOTS[@]} < 2)); then
+    for root in "${PLUGIN_ROOTS[@]}"; do
+      run_ks "$root" add -g --marketplace "$marketplace" "$@" "$root" || :
+    done
+    return 0
+  fi
+  if [[ $DRY_RUN == true ]]; then
+    say "Would run $(format_command ks add -g --marketplace "$marketplace" "$@" "${PLUGIN_ROOTS[@]}")"
+    say 'If this ks takes one package per call (exit 2), would add the plugins one at a time'
+    return 0
+  fi
+  if ks add -g --marketplace "$marketplace" "$@" "${PLUGIN_ROOTS[@]}"; then return 0; else status=$?; fi
+  case $status in
+    4) return 0 ;;
+    2)
+      warn 'this ks takes one package per call (it refused several with --marketplace); adding the plugins one at a time, so you are asked once per plugin'
+      for root in "${PLUGIN_ROOTS[@]}"; do
+        run_ks "$root" add -g --marketplace "$marketplace" "$@" "$root" || :
+      done
+      ;;
+    *)
+      warn "ks add failed or was declined (exit $status); nothing is retried"
+      say 'To add the plugins one at a time, run:'
+      for root in "${PLUGIN_ROOTS[@]}"; do
+        format_command ks add -g --marketplace "$marketplace" "$@" "$root"
+        printf '\n'
+      done
+      record_set_failure 'ks add'
+      ;;
+  esac
+}
+
 install_ks_plugins() {
   local marketplace="$WORKFLOW_MARKETPLACE_NAME=https://github.com/$WORKFLOW_MARKETPLACE.git"
-  local root
   local failures_before=$SET_FAILURES
   set --
   if [[ $CLAUDE_EXPLICIT == true ]]; then set -- --agent claude; fi
   if [[ $CODEX_EXPLICIT == true ]]; then set -- --agent codex; fi
 
-  for root in "${PLUGIN_ROOTS[@]}"; do
-    run_ks "$root" add -g --marketplace "$marketplace" "$@" "$root" || :
-  done
+  add_ks_roots "$marketplace" "$@"
   run_ks 'ks sync' sync -g "$@" || :
   local failures_after_sync=$SET_FAILURES
   run_ks 'ks doctor' doctor -g || :
