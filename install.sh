@@ -891,7 +891,7 @@ add_ks_roots() {
   case $status in
     4) return 0 ;;
     2)
-      warn 'this ks takes one package per call; adding the plugins one at a time, so you are asked once per plugin'
+      warn 'this ks takes one package per call (it refused several with --marketplace); adding the plugins one at a time, so you are asked once per plugin'
       for root in "${PLUGIN_ROOTS[@]}"; do
         run_ks "$root" add -g --marketplace "$marketplace" "$@" "$root" || :
       done
@@ -900,7 +900,8 @@ add_ks_roots() {
       warn "ks add failed or was declined (exit $status); nothing is retried"
       say 'To add the plugins one at a time, run:'
       for root in "${PLUGIN_ROOTS[@]}"; do
-        say "  $(format_command ks add -g --marketplace "$marketplace" "$@" "$root")"
+        format_command ks add -g --marketplace "$marketplace" "$@" "$root"
+        printf '\n'
       done
       record_set_failure 'ks add'
       ;;
@@ -909,7 +910,6 @@ add_ks_roots() {
 
 install_ks_plugins() {
   local marketplace="$WORKFLOW_MARKETPLACE_NAME=https://github.com/$WORKFLOW_MARKETPLACE.git"
-  local root
   local failures_before=$SET_FAILURES
   set --
   if [[ $CLAUDE_EXPLICIT == true ]]; then set -- --agent claude; fi

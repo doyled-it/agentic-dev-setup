@@ -1828,7 +1828,7 @@ scenario_ks_exit_codes() {
   } >"$TEST_SANDBOX/ks.expected"
   MOCK_KS_COMBINED_STATUS=2 run_ks_install >"$TEST_SANDBOX/out" 2>&1 || fail 'an older ks must still install through one add per plugin'
   assert_ks_commands
-  assert_file_contains "$TEST_SANDBOX/out" 'this ks takes one package per call; adding the plugins one at a time, so you are asked once per plugin'
+  assert_file_contains "$TEST_SANDBOX/out" 'this ks takes one package per call (it refused several with --marketplace); adding the plugins one at a time, so you are asked once per plugin'
   if grep -q 'plugin installation(s) failed' "$TEST_SANDBOX/out"; then fail 'the refused combined call must not be counted'; fi
   pass 'an older ks that refuses several packages (exit 2) gets one add per plugin'
 
@@ -1862,7 +1862,26 @@ scenario_ks_exit_codes() {
   assert_file_contains "$TEST_SANDBOX/out" 'ks add -g --marketplace doyled-it-skills=https://github.com/doyled-it/doyled-it-skills.git development-loop'
   assert_file_contains "$TEST_SANDBOX/out" 'ks add -g --marketplace doyled-it-skills=https://github.com/doyled-it/doyled-it-skills.git roadmap'
   assert_file_contains "$TEST_SANDBOX/out" '1 plugin installation(s) failed: ks add'
+  if ! grep -Eq '^ks add -g --marketplace [^ ]+ roadmap$' "$TEST_SANDBOX/out"; then fail 'the per-plugin commands must start at the line start for copy and paste'; fi
   pass 'a failed or declined combined add is not retried, prints the per-plugin commands and still runs sync and doctor'
+
+  new_ks_sandbox
+  seed_legacy claude 'development-loop@doyled-it-skills roadmap@doyled-it-skills' ''
+  expect_ks_install '' development-loop roadmap >"$TEST_SANDBOX/ks.expected"
+  if MOCK_KS_COMBINED_STATUS=1 run_ks_install --remove-legacy --yes >"$TEST_SANDBOX/out" 2>&1; then fail 'a failed combined add must fail setup'; fi
+  assert_ks_commands
+  if grep -q 'ks adopt' "$TEST_SANDBOX/out"; then fail 'adoption must not run after a failed add'; fi
+  pass 'adoption is skipped after a failed combined add even with native copies present'
+
+  new_ks_sandbox
+  {
+    expect_ks_add_once '' development-loop roadmap
+    expect_ks_add_each '' development-loop roadmap | sed -n '1p'
+  } >"$TEST_SANDBOX/ks.expected"
+  if MOCK_KS_COMBINED_STATUS=2 MOCK_KS_ADD_STATUS=2 run_ks_install >"$TEST_SANDBOX/out" 2>&1; then fail 'a usage error on the first single add must stop setup'; fi
+  assert_ks_commands
+  assert_file_contains "$TEST_SANDBOX/out" 'installer bug'
+  pass 'a real usage error still stops the installer after the older-ks route starts'
 
   new_ks_sandbox
   expect_ks_install codex development-loop roadmap >"$TEST_SANDBOX/ks.expected"
