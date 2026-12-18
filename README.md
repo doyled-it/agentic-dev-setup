@@ -49,9 +49,9 @@ cargo install --git https://github.com/doyled-it/knacksack --locked knacksack
 
 This installs `ks` from the GitHub repository. After the 0.1.0 release this changes to Homebrew or the release binary.
 
-The installer adds the same plugin roots to knacksack's global manifest, then runs `ks sync -g` and `ks doctor -g`. `--full` still sets up the runtimes, and `--plugins LIST` replaces the default roots. `--dry-run` prints the knacksack commands without executing them.
+The installer adds every plugin root to knacksack's global manifest with one `ks add -g` call, so you review the executable parts and answer once for all plugins. If that call fails, it retries one plugin at a time so a single bad plugin does not block the rest. A declined prompt also counts as a failed call, so you are asked again, one plugin at a time. It then runs `ks sync -g` and `ks doctor -g`. `--full` still sets up the runtimes, and `--plugins LIST` replaces the default roots. `--dry-run` prints the knacksack commands, and the one-at-a-time fallback rule, without executing them.
 
-For `--claude-only` or `--codex-only`, knacksack records that agent on each requested root and limits the final sync and adoption to that agent. Each `ks add` reconciles the whole global manifest and can change existing installations on other agents. `ks doctor -g` checks the whole global scope.
+For `--claude-only` or `--codex-only`, knacksack records that agent on each requested root and limits the final sync and adoption to that agent. The `ks add` call reconciles the whole global manifest and can change existing installations on other agents. `ks doctor -g` checks the whole global scope.
 
 If matching native copies exist, the installer uses `ks adopt -g` to let you review them and verify the managed copies before removal. Without a terminal it prints the command to run. Pass `--yes` with `--use-ks` to confirm adoption and any proposed version changes in unattended setup. Executable-part approvals still follow knacksack's own prompts. See [removal and migration](docs/removal.md#plugins-managed-by-knacksack).
 
