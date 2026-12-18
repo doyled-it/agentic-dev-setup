@@ -867,8 +867,10 @@ JS
   fi
 }
 
-# One ks add for every root shows one combined review prompt and runs one sync. If it fails, add the roots one at a
-# time so a single bad plugin does not block the rest. Failures are counted only for the single adds.
+# One ks add for every root shows one combined review prompt and runs one sync. A ks without that support refuses
+# several packages with --marketplace as a usage error (exit 2) before it reads, prompts or writes anything, so
+# only this call treats exit 2 as "add the roots one at a time". Any other failure (declined or failed) is not
+# retried, because asking again plugin by plugin after a "no" would be wrong.
 add_ks_roots() {
   local marketplace=$1
   local root
@@ -882,18 +884,27 @@ add_ks_roots() {
   fi
   if [[ $DRY_RUN == true ]]; then
     say "Would run $(format_command ks add -g --marketplace "$marketplace" "$@" "${PLUGIN_ROOTS[@]}")"
-    say 'If that call fails, would retry one plugin at a time so one bad plugin does not block the rest'
+    say 'If this ks takes one package per call (exit 2), would add the plugins one at a time'
     return 0
   fi
   if ks add -g --marketplace "$marketplace" "$@" "${PLUGIN_ROOTS[@]}"; then return 0; else status=$?; fi
   case $status in
-    2) die "ks usage error (installer bug): $(format_command ks add -g --marketplace "$marketplace" "$@" "${PLUGIN_ROOTS[@]}")" ;;
     4) return 0 ;;
+    2)
+      warn 'this ks takes one package per call; adding the plugins one at a time, so you are asked once per plugin'
+      for root in "${PLUGIN_ROOTS[@]}"; do
+        run_ks "$root" add -g --marketplace "$marketplace" "$@" "$root" || :
+      done
+      ;;
+    *)
+      warn "ks add failed or was declined (exit $status); nothing is retried"
+      say 'To add the plugins one at a time, run:'
+      for root in "${PLUGIN_ROOTS[@]}"; do
+        say "  $(format_command ks add -g --marketplace "$marketplace" "$@" "$root")"
+      done
+      record_set_failure 'ks add'
+      ;;
   esac
-  warn "ks add failed for all plugins together (exit $status); retrying one plugin at a time"
-  for root in "${PLUGIN_ROOTS[@]}"; do
-    run_ks "$root" add -g --marketplace "$marketplace" "$@" "$root" || :
-  done
 }
 
 install_ks_plugins() {

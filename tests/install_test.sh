@@ -1699,6 +1699,10 @@ if [[ $1 == add ]]; then
     shift
   done
   if ((${#specs[@]} > 1)); then
+    # An older ks refuses several packages with --marketplace as a usage error before it reads or writes anything.
+    if [[ ${MOCK_KS_COMBINED_STATUS:-0} == 2 ]]; then
+      printf 'error: source and pin options require exactly one package\n' >&2
+    fi
     exit "${MOCK_KS_COMBINED_STATUS:-0}"
   fi
   if [[ ${specs[0]} == development-loop ]]; then
@@ -1802,7 +1806,7 @@ scenario_ks_install_modes() {
   assert_file_contains "$TEST_SANDBOX/out" 'ks add -g --marketplace doyled-it-skills=https://github.com/doyled-it/doyled-it-skills.git --agent codex roadmap'
   assert_file_contains "$TEST_SANDBOX/out" 'ks sync -g --agent codex'
   assert_file_contains "$TEST_SANDBOX/out" 'ks doctor -g'
-  if grep -q 'one plugin at a time' "$TEST_SANDBOX/out"; then fail 'a single root has no fallback to describe'; fi
+  if grep -q 'one package per call' "$TEST_SANDBOX/out"; then fail 'a single root has no fallback to describe'; fi
   pass 'ks dry-run prints commands without invoking ks or either agent'
 
   new_ks_sandbox
@@ -1811,7 +1815,7 @@ scenario_ks_install_modes() {
   assert_ks_commands
   assert_file_contains "$TEST_SANDBOX/out" 'ks add -g --marketplace doyled-it-skills=https://github.com/doyled-it/doyled-it-skills.git --agent claude development-loop roadmap'
   if [[ $(grep -c 'Would run ks add' "$TEST_SANDBOX/out") != 1 ]]; then fail 'dry-run must list one combined add'; fi
-  assert_file_contains "$TEST_SANDBOX/out" 'If that call fails, would retry one plugin at a time'
+  assert_file_contains "$TEST_SANDBOX/out" 'If this ks takes one package per call (exit 2), would add the plugins one at a time'
   pass 'ks dry-run lists the single combined add and the fallback rule'
 }
 
@@ -1822,11 +1826,11 @@ scenario_ks_exit_codes() {
     expect_ks_add_each '' development-loop roadmap
     expect_ks_finish ''
   } >"$TEST_SANDBOX/ks.expected"
-  MOCK_KS_COMBINED_STATUS=1 run_ks_install >"$TEST_SANDBOX/out" 2>&1 || fail 'the per-plugin fallback must rescue a failed combined add'
+  MOCK_KS_COMBINED_STATUS=2 run_ks_install >"$TEST_SANDBOX/out" 2>&1 || fail 'an older ks must still install through one add per plugin'
   assert_ks_commands
-  assert_file_contains "$TEST_SANDBOX/out" 'ks add failed for all plugins together (exit 1); retrying one plugin at a time'
-  if grep -q 'plugin installation(s) failed' "$TEST_SANDBOX/out"; then fail 'the combined failure itself must not be counted'; fi
-  pass 'a failed combined ks add falls back to one add per plugin'
+  assert_file_contains "$TEST_SANDBOX/out" 'this ks takes one package per call; adding the plugins one at a time, so you are asked once per plugin'
+  if grep -q 'plugin installation(s) failed' "$TEST_SANDBOX/out"; then fail 'the refused combined call must not be counted'; fi
+  pass 'an older ks that refuses several packages (exit 2) gets one add per plugin'
 
   new_ks_sandbox
   {
@@ -1834,9 +1838,9 @@ scenario_ks_exit_codes() {
     expect_ks_add_each codex development-loop roadmap
     expect_ks_finish codex
   } >"$TEST_SANDBOX/ks.expected"
-  MOCK_KS_COMBINED_STATUS=1 run_ks_install --codex-only >"$TEST_SANDBOX/out" 2>&1 || fail 'the fallback must keep the agent option'
+  MOCK_KS_COMBINED_STATUS=2 run_ks_install --codex-only >"$TEST_SANDBOX/out" 2>&1 || fail 'the fallback must keep the agent option'
   assert_ks_commands
-  pass 'the fallback keeps the selected agent'
+  pass 'the one-at-a-time route keeps the selected agent'
 
   new_ks_sandbox
   {
@@ -1844,10 +1848,28 @@ scenario_ks_exit_codes() {
     expect_ks_add_each '' development-loop roadmap
     expect_ks_finish ''
   } >"$TEST_SANDBOX/ks.expected"
-  if MOCK_KS_COMBINED_STATUS=1 MOCK_KS_ADD_STATUS=1 run_ks_install >"$TEST_SANDBOX/out" 2>&1; then fail 'a plugin that fails alone must fail setup'; fi
+  if MOCK_KS_COMBINED_STATUS=2 MOCK_KS_ADD_STATUS=1 run_ks_install >"$TEST_SANDBOX/out" 2>&1; then fail 'a plugin that fails alone must fail setup'; fi
   assert_ks_commands
   assert_file_contains "$TEST_SANDBOX/out" '1 plugin installation(s) failed: development-loop'
-  pass 'in the fallback one bad plugin is counted and the rest still install'
+  pass 'on an older ks one bad plugin is counted and the rest still install'
+
+  new_ks_sandbox
+  expect_ks_install '' development-loop roadmap >"$TEST_SANDBOX/ks.expected"
+  if MOCK_KS_COMBINED_STATUS=1 run_ks_install >"$TEST_SANDBOX/out" 2>&1; then fail 'a failed or declined combined add must fail setup'; fi
+  assert_ks_commands
+  assert_file_contains "$TEST_SANDBOX/out" 'ks add failed or was declined (exit 1); nothing is retried'
+  assert_file_contains "$TEST_SANDBOX/out" 'To add the plugins one at a time, run:'
+  assert_file_contains "$TEST_SANDBOX/out" 'ks add -g --marketplace doyled-it-skills=https://github.com/doyled-it/doyled-it-skills.git development-loop'
+  assert_file_contains "$TEST_SANDBOX/out" 'ks add -g --marketplace doyled-it-skills=https://github.com/doyled-it/doyled-it-skills.git roadmap'
+  assert_file_contains "$TEST_SANDBOX/out" '1 plugin installation(s) failed: ks add'
+  pass 'a failed or declined combined add is not retried, prints the per-plugin commands and still runs sync and doctor'
+
+  new_ks_sandbox
+  expect_ks_install codex development-loop roadmap >"$TEST_SANDBOX/ks.expected"
+  if MOCK_KS_COMBINED_STATUS=1 run_ks_install --codex-only >"$TEST_SANDBOX/out" 2>&1; then fail 'a failed combined add must fail setup'; fi
+  assert_ks_commands
+  assert_file_contains "$TEST_SANDBOX/out" 'ks add -g --marketplace doyled-it-skills=https://github.com/doyled-it/doyled-it-skills.git --agent codex roadmap'
+  pass 'the printed per-plugin commands keep the selected agent'
 
   new_ks_sandbox
   {
@@ -1857,12 +1879,12 @@ scenario_ks_exit_codes() {
   if MOCK_KS_ADD_STATUS=1 run_ks_install --plugins development-loop >"$TEST_SANDBOX/out" 2>&1; then fail 'ks failure must fail setup'; fi
   assert_ks_commands
   assert_file_contains "$TEST_SANDBOX/out" '1 plugin installation(s) failed: development-loop'
-  if grep -q 'one plugin at a time' "$TEST_SANDBOX/out"; then fail 'a single root must not retry the same call'; fi
+  if grep -q 'one package per call' "$TEST_SANDBOX/out"; then fail 'a single root must not retry the same call'; fi
   pass 'a failed single-root add is counted once and not retried'
 
   new_ks_sandbox
-  expect_ks_add_once '' development-loop roadmap | sed -n '1p' >"$TEST_SANDBOX/ks.expected"
-  if MOCK_KS_COMBINED_STATUS=2 run_ks_install >"$TEST_SANDBOX/out" 2>&1; then fail 'ks usage error must stop setup'; fi
+  expect_ks_add_once '' development-loop >"$TEST_SANDBOX/ks.expected"
+  if MOCK_KS_ADD_STATUS=2 run_ks_install --plugins development-loop >"$TEST_SANDBOX/out" 2>&1; then fail 'ks usage error must stop setup'; fi
   assert_ks_commands
   assert_file_contains "$TEST_SANDBOX/out" 'installer bug'
   pass 'a ks usage error stops the installer at the bad command'
@@ -1871,7 +1893,7 @@ scenario_ks_exit_codes() {
   expect_ks_install '' development-loop roadmap >"$TEST_SANDBOX/ks.expected"
   MOCK_KS_COMBINED_STATUS=4 run_ks_install >"$TEST_SANDBOX/out"
   assert_ks_commands
-  if grep -q 'one plugin at a time' "$TEST_SANDBOX/out"; then fail 'exit 4 must not trigger the fallback'; fi
+  if grep -q 'one package per call' "$TEST_SANDBOX/out"; then fail 'exit 4 must not trigger the fallback'; fi
   pass 'ks exit 4 does not count as a failure and does not retry'
 
   new_ks_sandbox
