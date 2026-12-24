@@ -1,0 +1,319 @@
+{
+  "title": "agentic-dev-setup roadmap",
+  "version": "1",
+  "date": "2026-12-24",
+  "agreed": true,
+  "goal": "Make agentic-dev-setup and the doyled-it-skills marketplace installable by other people, including an opt-in orchestration tier that ships the owner's Orca workflow (levels, tiers, review caps, nested workers, the guard hook and the context-monitor handoff) as configurable defaults.",
+  "rule": "An issue starts only when it is on the agreed roadmap and its dependencies are done.",
+  "forge": {
+    "kind": "github",
+    "repo": "doyled-it/agentic-dev-setup"
+  },
+  "gates": {
+    "D": "design agreed",
+    "R": "independent review",
+    "G": "quality gate with recorded evidence",
+    "S": "screen gate",
+    "M": "merged and released",
+    "U": "owner approval"
+  },
+  "orchestration": {
+    "levels": {
+      "program": {
+        "model": "claude-opus-5-5",
+        "effort": "high"
+      },
+      "epic": {
+        "model": "claude-sonnet-5-5",
+        "effort": "high"
+      },
+      "worker": {
+        "implementer": {
+          "model": "claude-sonnet-5-5",
+          "effort": "medium"
+        },
+        "mechanical": {
+          "model": "claude-haiku-5-5",
+          "note": "exact or same-shape edits"
+        },
+        "reviewer": {
+          "model": "claude-opus-4-8",
+          "effort": "medium",
+          "note": "prepared diff package; claude -p or an Orca worker, never the Agent opus alias"
+        },
+        "security_reviewer": {
+          "model": "claude-opus-4-8",
+          "effort": "high",
+          "note": "hooks, installer writes to settings and anything that runs code on install"
+        },
+        "final_reviewer": {
+          "model": "claude-opus-4-8",
+          "effort": "high"
+        },
+        "rereviewer": {
+          "model": "claude-sonnet-5-5",
+          "note": "scoped fix-round re-review; Haiku for a one-file fix"
+        }
+      },
+      "parallel_epics": 2,
+      "answered_by": "the owner",
+      "answered_on": "2026-12-14"
+    },
+    "rules": [
+      "Fresh lead per issue: level 1 starts a new Sonnet lead session for each issue and closes it when that issue is done. Never re-brief one lead with issue after issue. Durable state stays in roadmap.json and report files, so the next lead starts from those. A lead that has already handled more than one issue is closed once its current issue is done.",
+      "Review cap: at most 2 Opus 4.8 review rounds per issue (the first review plus one re-review). Later rounds on that issue go to Sonnet, or Haiku for a one-file fix. Security, credential and privacy issues may take a third Opus 4.8 round.",
+      "Sub-sessions are nested Orca workers: leads, implementers and reviewers start with `orca orchestration worker-start --environment local --worktree new-child --name <short-name> --agent claude --model <id> --effort <level>` from the starting session's checkout, not the Agent tool or claude -p (except a quick read-only lookup within one turn). Leads follow the same rule for their workers.",
+      "Sidebar: start workers without --keep-open unless the owner asks to watch or talk to one, so finished workers close on their own. Before a lead reports worker_done, it closes every worker it kept open (orca terminal close --worktree <selector> --all) once that work is merged or handed on.",
+      "Every lead brief and every handoff document carries these rules."
+    ],
+    "rules_recorded_on": "2026-12-21"
+  },
+  "releases": [
+    {
+      "id": "0.1",
+      "note": "First tagged releases of both repos, open PRs settled"
+    },
+    {
+      "id": "0.2",
+      "note": "Orchestration tier"
+    }
+  ],
+  "epics": [
+    {
+      "id": "settle",
+      "name": "Settle and version",
+      "note": "Old PRs settled, both repos tagged with changelogs, install guide for others."
+    },
+    {
+      "id": "orch",
+      "name": "Orchestration tier",
+      "note": "The Orca workflow as an opt-in install."
+    }
+  ],
+  "issues": [
+    {
+      "id": "triage-prs",
+      "title": "Triage old skills PRs",
+      "detail": "doyled-it-skills #12 (docs rename), #20 (roadmap branch map guide), #21 (presentation-superpowers plugin): land, rebase or close with the owner's OK.",
+      "epic": "settle",
+      "status": "to_do",
+      "depends_on": [],
+      "release": "0.1",
+      "gates": [
+        {
+          "gate": "U",
+          "passed": false
+        }
+      ]
+    },
+    {
+      "id": "prune-plugins",
+      "title": "Prune or finish thin plugins",
+      "detail": "Review usage of each marketplace plugin; dungeon-master-loop overlaps Behind the Screen and may move or retire; owner decides.",
+      "epic": "settle",
+      "status": "to_do",
+      "depends_on": [],
+      "release": "0.1",
+      "gates": [
+        {
+          "gate": "U",
+          "passed": false
+        }
+      ]
+    },
+    {
+      "id": "versioning",
+      "title": "Versions, tags and changelogs",
+      "detail": "Semantic versions and changelogs for both repos, tagged releases, CI that checks the marketplace snapshot against the installer.",
+      "epic": "settle",
+      "status": "to_do",
+      "depends_on": [
+        "triage-prs",
+        "prune-plugins"
+      ],
+      "release": "0.1",
+      "gates": [
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ]
+    },
+    {
+      "id": "install-guide",
+      "title": "Install guide for others",
+      "detail": "README and docs for someone new: prerequisites, core versus full, what gets written where, how to remove it; tested in a scratch HOME.",
+      "epic": "settle",
+      "status": "to_do",
+      "depends_on": [
+        "versioning"
+      ],
+      "release": "0.1",
+      "gates": [
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "G",
+          "passed": false
+        }
+      ]
+    },
+    {
+      "id": "budget-guard",
+      "title": "Land budget-guard (skills #39)",
+      "detail": "Finish skills #39: the model guard hook and orca-housekeeping with its tests and cleanup_disk.py, paths parameterised, handoff config shipped as an empty template; review and merge.",
+      "epic": "orch",
+      "status": "to_do",
+      "depends_on": [],
+      "release": "0.2",
+      "gates": [
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "G",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ]
+    },
+    {
+      "id": "tier-template",
+      "title": "Tier template and --budget (setup #13)",
+      "detail": "Rebase setup #13 on budget-guard; model IDs and caps as settings in templates/model-tiers.md; reconcile with the owner's personal CLAUDE.md.",
+      "epic": "orch",
+      "status": "to_do",
+      "depends_on": [
+        "budget-guard"
+      ],
+      "release": "0.2",
+      "gates": [
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "G",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ]
+    },
+    {
+      "id": "orca-rules",
+      "title": "Orca rules in the roadmap plugin",
+      "detail": "Nested Orca workers, one lead per issue, review caps and the sidebar rule written into the roadmap plugin's levels and orca-operation references.",
+      "epic": "orch",
+      "status": "to_do",
+      "depends_on": [],
+      "release": "0.2",
+      "gates": [
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ]
+    },
+    {
+      "id": "monitor-schedule",
+      "title": "Context monitor schedule",
+      "detail": "Installer step or documented orca automations command that creates the 20 minute Haiku monitor; minimum Orca version recorded after testing.",
+      "epic": "orch",
+      "status": "to_do",
+      "depends_on": [
+        "budget-guard"
+      ],
+      "release": "0.2",
+      "gates": [
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "G",
+          "passed": false
+        }
+      ]
+    },
+    {
+      "id": "orch-option",
+      "title": "--orchestration install option",
+      "detail": "One opt-in option that installs budget-guard, the tier template, the settings (subagent model, compact windows, the Agent hook) and the monitor schedule; mocked and live scratch-HOME tests.",
+      "epic": "orch",
+      "status": "to_do",
+      "depends_on": [
+        "tier-template",
+        "orca-rules",
+        "monitor-schedule"
+      ],
+      "release": "0.2",
+      "gates": [
+        {
+          "gate": "D",
+          "passed": false
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "G",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ]
+    },
+    {
+      "id": "slim-personal",
+      "title": "Slim the personal instructions",
+      "detail": "Once installed from the tier, the owner's personal CLAUDE.md keeps only personal preferences; the owner approves the diff.",
+      "epic": "orch",
+      "status": "to_do",
+      "depends_on": [
+        "orch-option"
+      ],
+      "release": "0.2",
+      "gates": [
+        {
+          "gate": "U",
+          "passed": false
+        }
+      ]
+    }
+  ],
+  "timeline": [
+    {
+      "date": "2026-12-24",
+      "author": "overview level 1 (claude-opus-5-5)",
+      "title": "Roadmap drafted",
+      "text": "Drafted in the overview walk-through: for others too, with an opt-in orchestration tier. Covers both repos; the marketplace issues land in doyled-it/doyled-it-skills."
+    },
+    {
+      "date": "2026-12-24",
+      "author": "overview level 1 (claude-opus-5-5)",
+      "title": "Roadmap agreed",
+      "text": "The owner agreed version 1 and asked for its own orchestrator."
+    }
+  ],
+  "agreed_by": "the owner (Michael), 2026-12-24"
+}
