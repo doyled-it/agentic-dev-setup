@@ -21,14 +21,16 @@ The default install adds the core workflow. To install the full toolset and its 
 ./install.sh --full
 ```
 
-Full setup installs 17 native plugins in Claude Code and 16 in Codex, all from the one doyled-it marketplace, plus the official Playwright MCP server as `agentic-playwright`. It downloads pinned language servers and matching Chromium, supplies missing GitHub CLI and Python helpers, and verifies both language servers and browser navigation automatically. Context7 and the thin Playwright plugin are excluded and removed if present. See [full setup details](docs/tools.md#extended-plugin-tier) and the additional requirements below.
+Full setup installs 16 native plugins in Claude Code and 15 in Codex, all from the one doyled-it marketplace, plus the official Playwright MCP server as `agentic-playwright`. It downloads pinned language servers and matching Chromium, supplies missing GitHub CLI and Python helpers, and verifies both language servers and browser navigation automatically. Context7 and the thin Playwright plugin are excluded and removed if present. See [full setup details](docs/tools.md#extended-plugin-tier) and the additional requirements below.
+
+If you previously installed the `workspace-skills` bundle, follow the [migration instructions](docs/tools.md#migrate-from-the-workspace-skills-bundle).
 
 ## What the default installs
 
 - A canonical global `AGENTS.md` at `~/.config/agentic-dev-setup/AGENTS.md`.
 - Managed instruction blocks for Claude Code and Codex. Existing content outside the blocks stays intact.
 - The single [doyled-it-skills marketplace](https://github.com/doyled-it/doyled-it-skills), the only marketplace this installer adds.
-- Its `development-loop` and `roadmap` plugins. Their dependencies bring [Superpowers](https://github.com/obra/superpowers), `codegraph`, `cross-repo-completeness`, `stress-test` and `interface-craft` as live upstream plugins, so nothing is installed from a second marketplace.
+- Its `development-loop` and `roadmap` plugins. Their dependencies bring [Superpowers](https://github.com/obra/superpowers), `codegraph`, `cross-repo-completeness`, `stress-test`, and `interface-craft` through the same marketplace.
 - [CodeGraph](https://github.com/colbymchenry/codegraph) configuration with telemetry disabled. Bootstrap indexes only paths supplied with `--index`; development tasks initialize missing indexes in the repositories they need to inspect.
 - Codex multi-agent support when Codex is present.
 
@@ -63,7 +65,7 @@ If matching native copies exist, the installer uses `ks adopt -g` to let you rev
 
 | Option | Effect |
 | --- | --- |
-| `--full` | Add `nonfiction-superpowers`, `skill-craft`, `interface-craft` and `workspace-skills` with their dependencies, download the runtimes, register Playwright MCP, and verify language servers and browser navigation. |
+| `--full` | Add the [extended plugin tier](docs/tools.md#extended-plugin-tier), download the runtimes, register Playwright MCP, and verify language servers and browser navigation. |
 | `--plugins LIST` | Install these comma-separated doyled-it plugins instead of the default roots, for example `--plugins skill-craft,printable-parts`. |
 | `--claude-only` | Configure Claude Code and fail if its CLI is missing. |
 | `--codex-only` | Configure Codex and fail if its CLI is missing. |

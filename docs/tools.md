@@ -22,7 +22,7 @@ The default install is the part of the setup that directly controls development 
 
 | Plugin | Source | Job |
 | --- | --- | --- |
-| `superpowers` | [obra/superpowers](https://github.com/obra/superpowers), re-exported by the doyled-it marketplace as a dependency | Brainstorming, planning, TDD, debugging, review, worktrees, and finishing. |
+| `superpowers` | [obra/superpowers](https://github.com/obra/superpowers), pinned by the doyled-it marketplace as a dependency | Brainstorming, planning, TDD, debugging, review, worktrees, and finishing. |
 | `development-loop` | [doyled-it/doyled-it-skills](https://github.com/doyled-it/doyled-it-skills) | Connects discovery, design, planning, implementation, and finishing. |
 | `codegraph` | [doyled-it/doyled-it-skills](https://github.com/doyled-it/doyled-it-skills) | Makes creating and syncing indexes mandatory, and guides symbol and impact queries. |
 | `cross-repo-completeness` | [doyled-it/doyled-it-skills](https://github.com/doyled-it/doyled-it-skills) | Checks contracts, consumers, UI, configuration, deployment, tests, and docs across repositories. |
@@ -34,7 +34,7 @@ The roadmap selector is `roadmap@doyled-it-skills` for both runtimes. The defaul
 
 ## Extended plugin tier
 
-`./install.sh --full` adds four more plugins from the same doyled-it marketplace: `nonfiction-superpowers`, `skill-craft`, `interface-craft` and `workspace-skills`. `workspace-skills` has no skills of its own and depends on seven upstream plugins that the marketplace re-exports from their upstream repositories:
+`./install.sh --full` selects `nonfiction-superpowers`, `skill-craft`, and `interface-craft`. It also selects these seven plugins directly from pinned entries in the same doyled-it marketplace.
 
 ```text
 claude-md-management
@@ -46,9 +46,21 @@ pyright-lsp
 typescript-lsp
 ```
 
-Counting the dependencies of the default roots, full setup installs 17 native plugins in Claude Code and 16 in Codex. Codex skips `claude-security`, which requires Claude Code's Workflow tool. `plugin-set.cjs --json` in the marketplace prints the exact set. Upstream changes reach you through marketplace updates, so a broken upstream commit can reach you too. The catalog is [dependencies.env](../dependencies.env).
+Counting the dependencies of the default roots, full setup installs 16 native plugins in Claude Code and 15 in Codex. Codex skips `claude-security`, which requires Claude Code's Workflow tool. Run `plugin-set.cjs --json` in the marketplace with the desired roots to print their full dependency set. The current roots are listed in [dependencies.env](../dependencies.env).
 
 Full setup removes old `context7` and thin `playwright` plugins from the selected agents, because Context7 needs OAuth sign-in at every startup and the pinned Playwright MCP server below replaces the thin plugin. It also removes an old `claude-security` installation from Codex. Core installation does not perform this migration.
+
+### Migrate from the workspace-skills bundle
+
+If you installed the retired `workspace-skills` bundle, remove it once.
+
+With `--use-ks`, run `ks remove -g workspace-skills` before rerunning the installer.
+
+For Claude Code, run `claude plugin uninstall workspace-skills@doyled-it-skills`, then run `claude plugin install <name>@doyled-it-skills` for each of the seven plugins above that you want to keep. Do this before running `claude plugin prune`.
+
+For Codex, run `codex plugin remove workspace-skills@doyled-it-skills`.
+
+If an existing `--plugins` list names `workspace-skills`, replace it with the individual names.
 
 ## Full runtime setup
 
