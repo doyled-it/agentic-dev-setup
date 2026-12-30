@@ -23,12 +23,14 @@ The default install adds the core workflow. To install the full toolset and its 
 
 Full setup installs 16 native plugins in Claude Code and 15 in Codex, all from the one doyled-it marketplace, plus the official Playwright MCP server as `agentic-playwright`. It downloads pinned language servers and matching Chromium, supplies missing GitHub CLI and Python helpers, and verifies both language servers and browser navigation automatically. Context7 and the thin Playwright plugin are excluded and removed if present. See [full setup details](docs/tools.md#extended-plugin-tier) and the additional requirements below.
 
+If you previously installed the `workspace-skills` bundle, follow the [migration instructions](docs/tools.md#migrate-from-the-workspace-skills-bundle).
+
 ## What the default installs
 
 - A canonical global `AGENTS.md` at `~/.config/agentic-dev-setup/AGENTS.md`.
 - Managed instruction blocks for Claude Code and Codex. Existing content outside the blocks stays intact.
 - The single [doyled-it-skills marketplace](https://github.com/doyled-it/doyled-it-skills), the only marketplace this installer adds.
-- Its `development-loop` and `roadmap` plugins. Their dependencies bring Superpowers, `codegraph`, `cross-repo-completeness`, `stress-test`, and `interface-craft` through the same marketplace. [Superpowers upstream](https://github.com/obra/superpowers)
+- Its `development-loop` and `roadmap` plugins. Their dependencies bring [Superpowers](https://github.com/obra/superpowers), `codegraph`, `cross-repo-completeness`, `stress-test`, and `interface-craft` through the same marketplace.
 - [CodeGraph](https://github.com/colbymchenry/codegraph) configuration with telemetry disabled. Bootstrap indexes only paths supplied with `--index`; development tasks initialize missing indexes in the repositories they need to inspect.
 - Codex multi-agent support when Codex is present.
 

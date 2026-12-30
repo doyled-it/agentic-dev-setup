@@ -46,11 +46,21 @@ pyright-lsp
 typescript-lsp
 ```
 
-Counting the dependencies of the default roots, full setup installs 16 native plugins in Claude Code and 15 in Codex. Codex skips `claude-security`, which requires Claude Code's Workflow tool. Run `plugin-set.cjs --json` in the marketplace with the desired roots to print their full dependency set. See the installer catalog for the current roots. [dependencies.env](../dependencies.env)
-
-If an existing `--plugins` list includes the retired `workspace-skills` selector, replace it with the individual names above.
+Counting the dependencies of the default roots, full setup installs 16 native plugins in Claude Code and 15 in Codex. Codex skips `claude-security`, which requires Claude Code's Workflow tool. Run `plugin-set.cjs --json` in the marketplace with the desired roots to print their full dependency set. The current roots are listed in [dependencies.env](../dependencies.env).
 
 Full setup removes old `context7` and thin `playwright` plugins from the selected agents, because Context7 needs OAuth sign-in at every startup and the pinned Playwright MCP server below replaces the thin plugin. It also removes an old `claude-security` installation from Codex. Core installation does not perform this migration.
+
+### Migrate from the workspace-skills bundle
+
+If you installed the retired `workspace-skills` bundle, remove it once.
+
+With `--use-ks`, run `ks remove -g workspace-skills` before rerunning the installer.
+
+For Claude Code, run `claude plugin uninstall workspace-skills@doyled-it-skills`, then run `claude plugin install <name>@doyled-it-skills` for each of the seven plugins above that you want to keep. Do this before running `claude plugin prune`.
+
+For Codex, run `codex plugin remove workspace-skills@doyled-it-skills`.
+
+If an existing `--plugins` list names `workspace-skills`, replace it with the individual names.
 
 ## Full runtime setup
 
