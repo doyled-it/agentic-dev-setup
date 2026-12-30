@@ -30,7 +30,7 @@ isolated() {
   env -i HOME="$SCRATCH/home" PATH="$PATH" sh -c 'printf "HOME=%s\n" "$HOME" >&2; [ "$HOME" = "$1" ] || exit 99; shift; exec "$@"' sh "$SCRATCH/home" "$@"
 }
 
-PLUGINS=development-loop,roadmap,nonfiction-superpowers,skill-craft,interface-craft,workspace-skills
+PLUGINS=development-loop,roadmap,nonfiction-superpowers,skill-craft,interface-craft,claude-md-management,claude-security,code-review,code-simplifier,mcp-server-dev,pyright-lsp,typescript-lsp
 run_installer() {
   isolated bash "$ROOT/install.sh" --skip-codegraph --skip-instructions --plugins "$PLUGINS"
 }

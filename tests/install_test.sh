@@ -690,6 +690,8 @@ scenario_restore_removes_files_that_were_absent() {
 scenario_full_installs_the_doyled_it_set_for_both_agents() {
   local plugin
   local expected
+  local full_roots=(development-loop roadmap nonfiction-superpowers skill-craft interface-craft
+    claude-md-management claude-security code-review code-simplifier mcp-server-dev pyright-lsp typescript-lsp)
   new_sandbox
   write_recording_mock claude
   write_recording_mock codex
@@ -697,13 +699,13 @@ scenario_full_installs_the_doyled_it_set_for_both_agents() {
   write_npm_mock
   write_full_runtime_mocks
   run_install --full >"$TEST_SANDBOX/install.out"
-  for plugin in development-loop roadmap nonfiction-superpowers skill-craft interface-craft workspace-skills; do
+  for plugin in "${full_roots[@]}"; do
     assert_log_contains "claude plugin install $plugin@doyled-it-skills -y"
   done
-  expected=$(closure_ids development-loop roadmap nonfiction-superpowers skill-craft interface-craft workspace-skills | grep -v '^claude-security@' | sed 's/.*/codex plugin add &/')
+  expected=$(closure_ids "${full_roots[@]}" | grep -v '^claude-security@' | sed 's/.*/codex plugin add &/')
   [[ $(grep '^codex plugin add ' "$MOCK_LOG") == "$expected" ]] || fail 'Codex did not add the full set in dependency order'
   if grep -Fq 'codex plugin add claude-security@' "$MOCK_LOG"; then fail 'Claude Security requires the Claude Workflow tool'; fi
-  if grep -Eq 'plugin (install|add) (context7|playwright)@' "$MOCK_LOG"; then fail 'context7 and playwright are not installed as plugins'; fi
+  if grep -Eq 'plugin (install|add) (context7|playwright|workspace-skills)@' "$MOCK_LOG"; then fail 'retired plugins must not be installed'; fi
   if grep -Fq 'claude-plugins-official' <(grep -v 'plugin uninstall\|plugin remove' "$MOCK_LOG"); then fail 'full install must not use the official marketplace'; fi
   assert_log_contains 'npm install -g pyright@1.1.414 typescript-language-server@6.0.2 typescript@6.0.3 @playwright/mcp@0.0.83'
   assert_log_contains 'runtime protocol verification'
@@ -754,10 +756,9 @@ scenario_one_codex_plugin_failure_is_counted_and_others_install() {
   write_recording_mock codex
   MOCK_FAIL_CODEX_ADD=code-review@doyled-it-skills
   export MOCK_FAIL_CODEX_ADD
-  if run_install --plugins workspace-skills --skip-codegraph --skip-instructions >"$TEST_SANDBOX/fail.out" 2>&1; then fail 'a failing Codex plugin must produce a nonzero exit'; fi
+  if run_install --plugins code-review,typescript-lsp --skip-codegraph --skip-instructions >"$TEST_SANDBOX/fail.out" 2>&1; then fail 'a failing Codex plugin must produce a nonzero exit'; fi
   unset MOCK_FAIL_CODEX_ADD
   assert_log_contains 'codex plugin add typescript-lsp@doyled-it-skills'
-  assert_log_contains 'codex plugin add workspace-skills@doyled-it-skills'
   assert_file_contains "$TEST_SANDBOX/fail.out" 'code-review@doyled-it-skills'
   assert_file_contains "$TEST_SANDBOX/fail.out" 'plugin installation(s) failed'
   pass 'one failing Codex plugin is counted while the rest install'
@@ -970,7 +971,8 @@ scenario_codex_does_not_warn_about_claude_security() {
   new_sandbox
   write_recording_mock codex
   seed_legacy codex 'claude-security@claude-plugins-official' 'claude-plugins-official'
-  run_install --codex-only --plugins workspace-skills --skip-codegraph --skip-instructions >"$TEST_SANDBOX/sec.out" 2>&1
+  run_install --codex-only --plugins claude-security,code-review --skip-codegraph --skip-instructions >"$TEST_SANDBOX/sec.out" 2>&1
+  assert_log_contains 'codex plugin add code-review@doyled-it-skills'
   if grep -Fq 'load twice' "$TEST_SANDBOX/sec.out"; then fail 'Codex warned about claude-security, which --remove-legacy keeps'; fi
   pass 'Codex does not warn about claude-security'
 }
@@ -1417,10 +1419,31 @@ scenario_failed_claude_install_is_counted_once() {
   pass 'a failed Claude install is counted and listed once'
 }
 
+write_versioned_marketplace_mock() {
+  local root="$TEST_SANDBOX/market"
+  cp -R "$MOCK_ROOT" "$root"
+  "$REAL_NODE" - "$root/.claude-plugin/marketplace.json" <<'JS'
+const fs = require('node:fs');
+const file = process.argv[2];
+const marketplace = JSON.parse(fs.readFileSync(file, 'utf8'));
+const versions = {
+  'development-loop': '1.8.0',
+  roadmap: '1.3.0',
+  'nonfiction-superpowers': '1.2.0',
+};
+for (const plugin of marketplace.plugins) {
+  if (Object.hasOwn(versions, plugin.name)) plugin.version = versions[plugin.name];
+}
+fs.writeFileSync(file, JSON.stringify(marketplace));
+JS
+  MOCK_ROOT="$root"
+}
+
 scenario_claude_installs_the_whole_set_and_updates_old_installs() {
   local id
   local list
   new_sandbox
+  write_versioned_marketplace_mock
   write_stateful_claude_mock
   printf '%s\t%s\n' development-loop@doyled-it-skills 1.6.0 roadmap@doyled-it-skills 1.2.0 nonfiction-superpowers@doyled-it-skills 1.0.0 >"$TEST_SANDBOX/claude-state.tsv"
   run_install --claude-only --plugins development-loop,roadmap,nonfiction-superpowers --skip-codegraph --skip-instructions >"$TEST_SANDBOX/set.out" 2>&1 || { cat "$TEST_SANDBOX/set.out" >&2; fail 'installer must succeed from older installs'; }
@@ -1642,14 +1665,10 @@ scenario_stalled_claude_and_retire_lists_fail_fast() {
 }
 
 scenario_claude_prefers_the_plugin_manifest_version() {
-  local root
   new_sandbox
-  root="$TEST_SANDBOX/market"
-  cp -R "$ROOT/tests/fixtures/doyled-it-marketplace" "$root"
-  mkdir -p "$root/plugins/roadmap/.claude-plugin"
-  printf '{"name":"roadmap","version":"1.4.0"}\n' >"$root/plugins/roadmap/.claude-plugin/plugin.json"
-  MOCK_ROOT=$root
-  export MOCK_ROOT
+  write_versioned_marketplace_mock
+  mkdir -p "$MOCK_ROOT/plugins/roadmap/.claude-plugin"
+  printf '{"name":"roadmap","version":"1.4.0"}\n' >"$MOCK_ROOT/plugins/roadmap/.claude-plugin/plugin.json"
   write_stateful_claude_mock
   printf '%s\t%s\n' roadmap@doyled-it-skills 1.2.0 >"$TEST_SANDBOX/claude-state.tsv"
   run_install --claude-only --plugins roadmap --skip-codegraph --skip-instructions >"$TEST_SANDBOX/manifest.out" 2>&1 || { cat "$TEST_SANDBOX/manifest.out" >&2; fail 'the plugin manifest version must win over the marketplace entry'; }
@@ -1659,6 +1678,7 @@ scenario_claude_prefers_the_plugin_manifest_version() {
 
 scenario_every_stale_claude_plugin_is_reported_once() {
   new_sandbox
+  write_versioned_marketplace_mock
   write_stateful_claude_mock
   printf '%s\t%s\n' development-loop@doyled-it-skills 1.6.0 roadmap@doyled-it-skills 1.2.0 nonfiction-superpowers@doyled-it-skills 1.0.0 >"$TEST_SANDBOX/claude-state.tsv"
   if MOCK_UPDATE_NOOP=true run_install --claude-only --plugins development-loop,roadmap,nonfiction-superpowers --skip-codegraph --skip-instructions >"$TEST_SANDBOX/stale.out" 2>&1; then fail 'plugins stuck on old versions must fail the run'; fi
@@ -1779,7 +1799,8 @@ scenario_ks_install_modes() {
 
   new_ks_sandbox
   write_full_runtime_mocks
-  expect_ks_install '' development-loop roadmap nonfiction-superpowers skill-craft interface-craft workspace-skills >"$TEST_SANDBOX/ks.expected"
+  expect_ks_install '' development-loop roadmap nonfiction-superpowers skill-craft interface-craft \
+    claude-md-management claude-security code-review code-simplifier mcp-server-dev pyright-lsp typescript-lsp >"$TEST_SANDBOX/ks.expected"
   run_ks_install --full >"$TEST_SANDBOX/out"
   assert_ks_commands
   assert_log_contains 'runtime protocol verification'

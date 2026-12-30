@@ -105,6 +105,7 @@ Fit ceremony to risk. Risky work (security, credentials, data migrations, user-f
 ## Installer conventions
 
 - The installer adds one marketplace, `doyled-it-skills`. It names plugin roots only (`CORE_PLUGINS`, `FULL_PLUGINS`, or `--plugins`); both agents get the set expanded by the marketplace's `scripts/plugin-set.cjs`. Claude Code installs every id of it (updating those already installed) and verifies versions; Codex adds every id too. Do not add upstream marketplaces or per-plugin lists here.
+- Keep the seven pinned workspace tools as direct full-tier roots. When the catalog changes, update the mocked and live isolated test expectations with it.
 - `context7` and the thin `playwright` plugin are retired on purpose, not installed. Pinned `agentic-playwright` replaces Playwright.
 - Claude Code drops `autoUpdate` when a marketplace is re-added, so the installer writes it after every add or update.
 - Keep `--use-ks` opt-in. Pass every root to one `ks add -g --marketplace` call. Only exit 2 from that call, the usage error an older `ks` gives for several packages with `--marketplace`, falls back to one root per call; do not retry any other failure, because a declined prompt exits 1. Use the locked dependency tree to scope adoption to the selected roots and their dependencies. Inventory only user-scope native copies for global adoption, and pass adoption confirmation only after an explicit `--yes`.

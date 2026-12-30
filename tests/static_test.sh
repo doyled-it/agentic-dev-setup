@@ -99,7 +99,7 @@ git_remote_host() {
 
 is_public_git_host() {
   case "$1" in
-    github.com|gist.github.com|gitlab.com|bitbucket.org|codeberg.org|git.sr.ht|code.claude.com|developers.openai.com|docs.github.com|127.0.0.1|localhost)
+    github.com|gist.github.com|gitlab.com|bitbucket.org|codeberg.org|git.sr.ht|anthropic.com|code.claude.com|developers.openai.com|docs.github.com|127.0.0.1|localhost)
       return 0
       ;;
     *)
